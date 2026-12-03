@@ -209,7 +209,7 @@ func (e *Engine) On() error {
 
 	// 0. Clear leftover capture routes from an earlier crash. WHY first:
 	// routes are machine-global; everything else is local to this process.
-	cleanupStaleRoutes(e.IPv6)
+	cleanupStaleRoutes()
 
 	if err := e.Table.Refresh(); err != nil {
 		return fmt.Errorf("enumerate adapters: %w", err)
@@ -486,9 +486,11 @@ func (e *Engine) Off() {
 // cleanupStaleRoutes removes /1 routes left behind by an earlier run.
 // WHY the check is by adapter name: the dead engine's routes point at the
 // surviving adapter, and the adapter's index is the stable key.
-func cleanupStaleRoutes(ipv6 string) {
+func cleanupStaleRoutes() {
 	if a, err := winsys.FindByName(tunName); err == nil && a != nil {
-		winsys.DelCaptureRoutes(a.Index, ipv6)
+		// Cleanup is not configuration: always try both families so a run
+		// that switches to ipv6=off still removes a crashed run's v6 routes.
+		winsys.DelCaptureRoutes(a.Index, "relay")
 	}
 }
 
@@ -522,8 +524,7 @@ func RunWatchdog(enginePid int) {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(enginePid))
 	if err != nil {
 		// Engine already gone or PID invalid: still try cleanup, best effort.
-		// Use relay mode so a killed engine's IPv6 routes are removed too.
-		cleanupStaleRoutes("relay")
+		cleanupStaleRoutes()
 		return
 	}
 	const WAIT_OBJECT_0 = 0
@@ -533,7 +534,7 @@ func RunWatchdog(enginePid int) {
 			break
 		}
 	}
-	cleanupStaleRoutes("relay")
+	cleanupStaleRoutes()
 }
 
 // ---------------- proxy (the per-flow egress picker) ----------------
@@ -585,6 +586,11 @@ func (e *Engine) decideRoute(proto string, local, remote netip.AddrPort) (routeD
 		}
 
 		idx, name, isUp := e.Table.Resolve(r.Adapter())
+		// Friendly names change on rename/localization; fall back to the
+		// persisted GUID when the name no longer resolves.
+		if name == "" && r.AdapterGuid() != "" {
+			idx, name, isUp = e.Table.Resolve(r.AdapterGuid())
+		}
 		if isUp {
 			dec.idx = idx
 			dec.name = name

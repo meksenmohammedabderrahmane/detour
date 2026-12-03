@@ -214,7 +214,11 @@ func (s *Store) migrate(c *Config) *Config {
 			r.Adapter = "Block"
 			r.AdapterGuid = ""
 		}
-		normalized[rules.NormalizeKey(k)] = r
+		nk := rules.NormalizeKey(k)
+		if nk == "" {
+			continue
+		}
+		normalized[nk] = r
 	}
 	c.Rules = normalized
 	if c.Settings.MainDownPolicy != "" && !ValidMainDownPolicy(c.Settings.MainDownPolicy) {

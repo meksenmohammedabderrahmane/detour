@@ -109,12 +109,18 @@ func cachedUDPOwner(local netip.AddrPort) (Result, bool) {
 	if !ok {
 		return Result{}, false
 	}
-	ttl := udpCacheTTL
-	if entry.res.PID == 0 {
-		ttl = udpUnattributedTTL
-	}
 	age := now.Sub(entry.at)
-	if age >= ttl {
+	if entry.res.PID == 0 {
+		// Unattributed flows keep the short negative cache, then retry.
+		if age < udpUnattributedTTL {
+			return entry.res, true
+		}
+		udpPortMu.Lock()
+		delete(udpPortCache, local)
+		udpPortMu.Unlock()
+		return Result{}, false
+	}
+	if age >= udpCacheTTL {
 		udpPortMu.Lock()
 		delete(udpPortCache, local)
 		udpPortMu.Unlock()

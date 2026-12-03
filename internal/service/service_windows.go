@@ -343,7 +343,13 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 			return nil, fmt.Errorf("app and adapter are required")
 		}
 		p.App = rules.NormalizeKey(p.App)
+		if p.App == "" {
+			return nil, fmt.Errorf("app is required")
+		}
 		p.Adapter = strings.TrimSpace(p.Adapter)
+		if p.Adapter == "" {
+			return nil, fmt.Errorf("adapter is required")
+		}
 		if p.DownPolicy == "" {
 			p.DownPolicy = config.DownPolicyAutomatic
 		}
@@ -402,6 +408,9 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 			return nil, fmt.Errorf("app is required")
 		}
 		p.App = rules.NormalizeKey(p.App)
+		if p.App == "" {
+			return nil, fmt.Errorf("app is required")
+		}
 		err := store.Mutate(func(cfg *config.Config) error {
 			for k := range cfg.Rules {
 				if rules.NormalizeKey(k) == p.App {

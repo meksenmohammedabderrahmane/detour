@@ -21,8 +21,9 @@ func rawV4(a, b, c, d byte) windows.RawSockaddrInet {
 func rawV6(addr [16]byte) windows.RawSockaddrInet {
 	var sa windows.RawSockaddrInet
 	sa.Family = windows.AF_INET6
+	sa.Data[0] = 0x11223344 // sin6_flowinfo must not be read as address data
 	for i := 0; i < 4; i++ {
-		sa.Data[i] = uint32(addr[i*4]) | uint32(addr[i*4+1])<<8 |
+		sa.Data[i+1] = uint32(addr[i*4]) | uint32(addr[i*4+1])<<8 |
 			uint32(addr[i*4+2])<<16 | uint32(addr[i*4+3])<<24
 	}
 	return sa

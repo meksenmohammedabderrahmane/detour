@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -62,6 +63,13 @@ func TestSingleInstanceMutex(t *testing.T) {
 	}
 	if acquireSingleInstance() {
 		t.Fatal("second acquire succeeded; single-instance guard is broken")
+	}
+}
+
+func TestOpenFileNameLayout(t *testing.T) {
+	// OPENFILENAMEW is 152 bytes on 64-bit Windows (Vista+ layout).
+	if got := unsafe.Sizeof(openFileNameW{}); got != 152 {
+		t.Fatalf("openFileNameW size = %d, want 152", got)
 	}
 }
 

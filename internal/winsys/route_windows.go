@@ -220,8 +220,11 @@ func NetipFromRaw(sa windows.RawSockaddrInet) (netip.Addr, error) {
 		}), nil
 	case windows.AF_INET6:
 		var a [16]byte
+		// WHY Data[1]: RawSockaddrInet.Data begins right after family+port,
+		// which for sockaddr_in6 is sin6_flowinfo, not the address. The
+		// 16-byte sin6_addr starts at Data[1].
 		for i := 0; i < 4; i++ {
-			dw := uint32(sa.Data[i])
+			dw := uint32(sa.Data[i+1])
 			a[i*4] = byte(dw)
 			a[i*4+1] = byte(dw >> 8)
 			a[i*4+2] = byte(dw >> 16)

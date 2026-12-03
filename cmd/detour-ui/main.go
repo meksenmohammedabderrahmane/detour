@@ -36,6 +36,14 @@ func main() {
 		return
 	}
 
+	if !acquireSingleInstance() {
+		// Launching Detour again must reveal the already-running window,
+		// including when it is hidden in the tray.
+		_ = focusExistingWindow()
+		return
+	}
+	trayOnly := hasArg("--tray")
+
 	// WHY LockOSThread: the WebView2 event pump must own the thread that
 	// created the window; systray runs its own pump on its own thread.
 	runtime.LockOSThread()
@@ -55,6 +63,12 @@ func main() {
 		return
 	}
 	wv = w
+
+	// Close button hides to the tray; Tray > Quit Detour destroys the window.
+	installCloseToTray(uintptr(w.Window()))
+	if trayOnly {
+		hideWindow()
+	}
 
 	startTray()
 	bindBridge(w)
@@ -104,9 +118,20 @@ func bindBridge(w webview2.WebView) {
 		return m("ok", true, "apps", apps)
 	})
 
-	// JS: goAppIcon(path) -> Promise<{ok, dataUrl}>   (v1: monogram; real ICO extract later)
+	// JS: goAppIcon(path) -> Promise<{ok, dataUrl}>
+	// path may be a full image path or a bare exe name; the JS monogram is
+	// used when extraction fails.
 	_ = w.Bind("goAppIcon", func(path string) map[string]interface{} {
-		return m("ok", true, "dataUrl", "")
+		return m("ok", true, "dataUrl", appIconDataURL(path))
+	})
+
+	// JS: goBrowseExe() -> Promise<{ok, path|canceled}>
+	_ = w.Bind("goBrowseExe", func() map[string]interface{} {
+		path, ok := browseExe()
+		if !ok {
+			return m("ok", true, "canceled", true)
+		}
+		return m("ok", true, "path", path)
 	})
 
 	// JS: goStartWithWindows(bool) / goGetStartWithWindows()

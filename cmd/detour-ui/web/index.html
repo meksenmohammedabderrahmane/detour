@@ -91,6 +91,17 @@ footer{position:fixed; bottom:0; left:0; right:0; padding:10px 20px; font-size:1
 footer .row{gap:10px}
 .adv{font-size:12px; color:var(--text2); word-break:break-all; display:none}
 details summary{cursor:pointer; color:var(--text2); font-size:12px}
+/* live flows drawer */
+.drawer{position:fixed; top:0; right:0; bottom:0; width:min(620px,94vw); z-index:25;
+  display:none; flex-direction:column; padding:14px 16px; background:var(--bg1);
+  border-left:1px solid var(--card-b); box-shadow:-12px 0 30px #0003}
+.drawer.show{display:flex}
+.drawer h2{font-size:16px; margin:0}
+.flowlist{overflow:auto; flex:1; margin-top:8px; display:flex; flex-direction:column; gap:2px}
+.flow{display:flex; gap:10px; padding:9px 6px; border-bottom:1px solid var(--card-b)}
+.flow .meta{font-size:11px; color:var(--text2)}
+.flow .addr{font-family:Consolas,"Cascadia Mono",monospace; font-size:11px; word-break:break-all}
+.flow .badge{margin-left:4px}
 </style>
 </head>
 <body>
@@ -167,6 +178,7 @@ details summary{cursor:pointer; color:var(--text2); font-size:12px}
     <div class="row">
       <div>Exceptions - apps that use something else</div>
       <div class="spacer"></div>
+      <button id="btnFlows" class="icon">Live flows</button>
       <button id="btnAdd" class="icon">＋ Add app</button>
     </div>
     <input id="search" class="search" placeholder="Search apps…">
@@ -190,6 +202,16 @@ details summary{cursor:pointer; color:var(--text2); font-size:12px}
     <details><summary>Advanced</summary><div id="advInfo"></div></details>
   </div>
 </footer>
+<div id="flowsDrawer" class="drawer">
+  <div class="row">
+    <h2>Live Flows</h2>
+    <div class="spacer"></div>
+    <span id="flowsCount" class="badge">0</span>
+    <button id="btnFlowsClose" class="icon" title="Close live flows">✕</button>
+  </div>
+  <p class="note" style="margin:6px 0 0">Active TCP and UDP connections currently routed by Detour. Attribution shows the owning PID and rule.</p>
+  <div id="flowsList" class="flowlist"></div>
+</div>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -219,7 +241,7 @@ const choicesSig = (opts) => opts.map(o => o[0]).join("\u0001");
 
 const state = {
   on:false, serviceUp:false, adapters:[], rules:{}, settings:{}, engineOnStored:false,
-  lastGroups:{}, boot:true, firstRunDone:false, appRates:{}
+  lastGroups:{}, boot:true, firstRunDone:false, appRates:{}, flows:[]
 };
 
 // Plain-language error translation: never swallow errors; show clear, friendly text.
@@ -272,6 +294,11 @@ function adapterTypeIcon(a){
 }
 
 const nm = (a) => a && a.name && String(a.name) || "(unnamed adapter)";
+const appBase = (p) => {
+  const s = String(p == null ? "" : p);
+  const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
+  return i >= 0 ? s.slice(i + 1) : s;
+};
 
 function renderHeader(){
   $("master").checked = state.on;
@@ -453,8 +480,8 @@ function renderExceptions(){
         const dl = r && r.down_policy === "block";
         const opts = adapterChoices(cur);
         rowEl.innerHTML = `
-          <span class="appicon" data-app="${esc(app)}">${esc(app[0].toUpperCase())}</span>
-          <span>${esc(app)}</span>
+          <span class="appicon" data-app="${esc(app)}">${esc((appBase(app)[0] || "?").toUpperCase())}</span>
+          <span title="${esc(app)}">${esc(appBase(app))}</span>
           <span class="spacer"></span>
           <select class="sel" data-uses="${esc(app)}" data-sig="${esc(choicesSig(opts))}" style="max-width:170px">
             ${optionsHTML(opts)}
@@ -541,6 +568,7 @@ async function refreshAll(){
     state.on = !!(status && status.on);
     if (status && status.automatic) state.automaticName = status.automatic.name;
     state.groups = snapshotGroups(status && status.stats);
+    renderFlows(status && status.stats);
     state.settings = (settings && settings.settings) || {};
     state.engineOnStored = !!(settings && settings.engine_on);
     state.adapters = (adapters || []);
@@ -623,6 +651,11 @@ $("btnAdd").onclick = async () => {
   renderRunning($("addSearch").value);
 };
 $("btnAddClose").onclick = () => { $("addPicker").style.display = "none"; };
+$("btnBrowse").onclick = async () => {
+  const r = await goBrowseExe();
+  if (!r || !r.ok || !r.path) return;
+  await addException(r.path);
+};
 $("addSearch").oninput = (ev) => renderRunning(ev.target.value);
 
 let runningAppsCache = [];
@@ -724,6 +757,7 @@ window.__onEvent = function(ev){
       break;
     case "status":
       consumeStatusDeltas(ev.data);
+      renderFlows(ev.data);
       renderConnections();
       renderExceptions();
       consumeKernel(ev.data);
@@ -775,6 +809,50 @@ function consumeKernel(stats){
   prevKernel = stats.kernel.map(k => ({adapter:k.adapter, in:k.in, out:k.out}));
   prevAt = at;
 }
+
+// Live Flows drawer: active TCP/UDP rows straight from status.stats.flows.
+let flowsOpen = false;
+function renderFlows(stats){
+  const list = (stats && Array.isArray(stats.flows)) ? stats.flows : (state.flows || []);
+  if (stats && Array.isArray(stats.flows)) state.flows = list;
+  $("flowsCount").textContent = String(list.length);
+  if (!flowsOpen) return;
+  const el = $("flowsList");
+  if (!list.length){
+    el.innerHTML = '<span class="muted" style="padding:8px">No active flows right now.</span>';
+    return;
+  }
+  el.innerHTML = list.map(f => {
+    const app = appBase(f.app || "unknown");
+    const proto = String(f.proto || "").toUpperCase();
+    const pid = f.pid ? ("pid " + f.pid) : "pid unknown";
+    const attrib = f.unknown ? "unattributed" : "attributed";
+    const rule = f.rule ? ("rule " + f.rule) : "automatic";
+    const delay = (f.attribDelayMs || 0) + " ms attribution";
+    return `<div class="flow">
+      <span class="appicon">${esc((app[0] || "?").toUpperCase())}</span>
+      <div style="min-width:0">
+        <div><b>${esc(app)}</b><span class="badge">${esc(proto)}</span><span class="badge">${esc(attrib)}</span></div>
+        <div class="meta">${esc(pid)} &middot; ${esc(f.adapter || "")} &middot; ${esc(rule)} &middot; ${esc(delay)}</div>
+        <div class="addr">${esc(f.local || "?")} -&gt; ${esc(f.remote || "?")}</div>
+        <div class="meta">${fmtB(f.up)} up &middot; ${fmtB(f.down)} down</div>
+      </div>
+    </div>`;
+  }).join("");
+}
+function openFlows(){
+  flowsOpen = true;
+  $("flowsDrawer").classList.add("show");
+  renderFlows(null);
+}
+function closeFlows(){
+  flowsOpen = false;
+  $("flowsDrawer").classList.remove("show");
+}
+$("btnFlows").onclick = openFlows;
+$("btnFlowsClose").onclick = closeFlows;
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeFlows(); });
+window.__openFlows = openFlows;
 
 // Automated UI Selftest
 window.__runDOMSelftest = async function(){

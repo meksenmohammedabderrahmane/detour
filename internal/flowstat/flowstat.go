@@ -19,6 +19,7 @@ import (
 type Flow struct {
 	ID      uint64         `json:"id"`
 	Proto   string         `json:"proto"`
+	PID     uint32         `json:"pid"`     // attributed owner PID (0 = unknown)
 	App     string         `json:"app"`     // exe base name, or "unknown"
 	Adapter string         `json:"adapter"` // chosen egress adapter friendly name
 	Rule    string         `json:"rule"`    // matched rule key; "" = Automatic (no rule)

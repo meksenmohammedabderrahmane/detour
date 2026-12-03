@@ -30,6 +30,7 @@ func trayOnReady() {
 	systray.SetTooltip("Detour")
 
 	mOpen := systray.AddMenuItem("Open Detour", "Show the Detour window")
+	mFlows := systray.AddMenuItem("Live Flows", "Show active connections")
 	systray.AddSeparator()
 	mAuto := systray.AddMenuItemCheckbox("Start with Windows", "Launch when you sign in", getStartWithWindows())
 	systray.AddSeparator()
@@ -40,6 +41,16 @@ func trayOnReady() {
 	go func() {
 		for range mOpen.ClickedCh {
 			showWindow()
+		}
+	}()
+	go func() {
+		for range mFlows.ClickedCh {
+			wvDispatch(func() {
+				wvShow(wv)
+				if wv != nil {
+					wv.Eval("window.__openFlows && window.__openFlows()")
+				}
+			})
 		}
 	}()
 	go func() {
@@ -70,7 +81,14 @@ func showWindow() {
 }
 
 func terminateWindow() {
-	wvDispatch(func() { wv.Terminate() })
+	wvDispatch(func() {
+		// DestroyWindow bypasses WM_CLOSE, so the close-to-tray subclass
+		// cannot swallow this real quit.
+		destroyWindow()
+		if wv != nil {
+			wv.Terminate()
+		}
+	})
 }
 
 // wvDispatch safely queues a function onto the webview thread.
@@ -85,9 +103,9 @@ func wvShow(w webview2.WebView) {
 	if w == nil {
 		return
 	}
-	// WHY GetAncestor(GA_ROOTOWNER): w.Window() is the WebView2 controller's
-	// child container; the message box must target the top-level owner window.
-	hwnd, _, _ := procGetAncestor.Call(uintptr(w.Window()), 2 /* GA_ROOTOWNER */)
+	// WHY rootWindow: w.Window() can be the WebView2 controller's child
+	// container; ShowWindow must target the top-level owner window.
+	hwnd := rootWindow()
 	if hwnd == 0 {
 		return
 	}

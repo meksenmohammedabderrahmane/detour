@@ -640,7 +640,7 @@ func (e *Engine) DialContext(ctx context.Context, m *gom.Metadata) (net.Conn, er
 	dec, res := e.decideRoute("tcp", local, remote)
 
 	fl := flowstat.Flow{
-		Proto: "tcp", App: dec.app, Adapter: dec.adapterName, Rule: dec.ruleKey,
+		Proto: "tcp", PID: res.PID, App: dec.app, Adapter: dec.adapterName, Rule: dec.ruleKey,
 		Local: local, Remote: remote, Started: time.Now(),
 		DelayMs: res.Delay.Milliseconds(), Unknown: dec.unknown,
 	}
@@ -737,7 +737,7 @@ func (e *Engine) DialUDP(m *gom.Metadata) (net.PacketConn, error) {
 	e.udpMu.Unlock()
 
 	fl := flowstat.Flow{
-		Proto: "udp", App: cached.app, Adapter: cached.adapterName, Rule: cached.ruleKey,
+		Proto: "udp", PID: res.PID, App: cached.app, Adapter: cached.adapterName, Rule: cached.ruleKey,
 		Local: local, Remote: remote, Started: time.Now(),
 		DelayMs: res.Delay.Milliseconds(), Unknown: cached.unknown,
 	}

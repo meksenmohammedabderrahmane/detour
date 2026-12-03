@@ -4,10 +4,12 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -58,21 +60,36 @@ func Install() error {
 	}
 	defer m.Disconnect()
 
-	s, err := m.OpenService(ServiceName)
-	if err == nil {
-		s.Close()
-		return fmt.Errorf("service %s is already installed", ServiceName)
-	}
-
 	cfg := mgr.Config{
 		DisplayName: ServiceDisplayName,
 		Description: ServiceDescription,
 		StartType:   mgr.StartAutomatic,
 	}
 
-	s, err = m.CreateService(ServiceName, exePath, cfg, "service", "run")
-	if err != nil {
-		return fmt.Errorf("create service: %w", err)
+	// In-place upgrade: an existing service is updated, never rejected. Inno
+	// runs `service install` on every upgrade, so failing here left the user
+	// with a stale binary path and no recovery actions.
+	s, err := m.OpenService(ServiceName)
+	if err == nil {
+		cur, cErr := s.Config()
+		if cErr != nil {
+			s.Close()
+			return fmt.Errorf("read existing service config: %w", cErr)
+		}
+		cur.BinaryPathName = syscall.EscapeArg(exePath) + " service run"
+		cur.ServiceType = windows.SERVICE_WIN32_OWN_PROCESS
+		cur.StartType = mgr.StartAutomatic
+		cur.DisplayName = ServiceDisplayName
+		cur.Description = ServiceDescription
+		if uErr := s.UpdateConfig(cur); uErr != nil {
+			s.Close()
+			return fmt.Errorf("update existing service: %w", uErr)
+		}
+	} else {
+		s, err = m.CreateService(ServiceName, exePath, cfg, "service", "run")
+		if err != nil {
+			return fmt.Errorf("create service: %w", err)
+		}
 	}
 	defer s.Close()
 
@@ -139,7 +156,7 @@ func Start() error {
 	}
 	defer s.Close()
 
-	if err := s.Start(); err != nil {
+	if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 		return fmt.Errorf("start service: %w", err)
 	}
 	return nil
@@ -238,6 +255,7 @@ func (h *serviceHandler) Execute(args []string, r <-chan svc.ChangeRequest, chan
 	eng := engine.New(rs, engine.DefaultMTU, cfg.Settings.IPv6)
 	_ = eng.Table.Refresh()
 	eng.SetPolicy(cfg.Settings.MainConnection, cfg.Settings.MainDownPolicy)
+	eng.SetBypass(cfg.Settings.BypassLAN, cfg.Settings.BypassCIDRs)
 
 	// 4. Create Named Pipe Listener & Server
 	listener, err := ipc.Listen(ipc.DefaultPipeName, cfg.InstallingUserSID)
@@ -324,10 +342,38 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 		if p.App == "" || p.Adapter == "" {
 			return nil, fmt.Errorf("app and adapter are required")
 		}
+		p.App = rules.NormalizeKey(p.App)
+		p.Adapter = strings.TrimSpace(p.Adapter)
 		if p.DownPolicy == "" {
 			p.DownPolicy = config.DownPolicyAutomatic
 		}
+		if !config.ValidDownPolicy(p.DownPolicy) {
+			return nil, fmt.Errorf("invalid down_policy %q (want automatic or block)", p.DownPolicy)
+		}
+		// Resolve the adapter now and persist its stable GUID. WHY: friendly
+		// names change on rename/localization; the GUID keeps the rule pinned
+		// to the same physical NIC across reboots and language switches.
+		if strings.EqualFold(p.Adapter, "Block") {
+			p.Adapter = "Block"
+			p.AdapterGuid = ""
+		} else {
+			if err := eng.Table.Refresh(); err == nil {
+				if a, ok := eng.Table.Find(p.Adapter); ok {
+					p.Adapter = a.Name
+					p.AdapterGuid = a.Guid
+				} else {
+					// Never keep a GUID that belongs to a different adapter.
+					p.AdapterGuid = ""
+				}
+			}
+		}
 		err := store.Mutate(func(cfg *config.Config) error {
+			// Drop any legacy key that normalizes to the same rule.
+			for k := range cfg.Rules {
+				if rules.NormalizeKey(k) == p.App {
+					delete(cfg.Rules, k)
+				}
+			}
 			cfg.Rules[p.App] = config.RuleEntry{
 				Adapter:     p.Adapter,
 				AdapterGuid: p.AdapterGuid,
@@ -352,8 +398,16 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
+		if strings.TrimSpace(p.App) == "" {
+			return nil, fmt.Errorf("app is required")
+		}
+		p.App = rules.NormalizeKey(p.App)
 		err := store.Mutate(func(cfg *config.Config) error {
-			delete(cfg.Rules, p.App)
+			for k := range cfg.Rules {
+				if rules.NormalizeKey(k) == p.App {
+					delete(cfg.Rules, k)
+				}
+			}
 			return nil
 		})
 		if err != nil {
@@ -375,19 +429,61 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 
 	// settings.set
 	type SettingsSetParams struct {
-		MainConnection     *string `json:"main_connection,omitempty"`
-		MainConnectionName *string `json:"main_connection_name,omitempty"`
-		MainConnectionGuid *string `json:"main_connection_guid,omitempty"`
-		MainDownPolicy     *string `json:"main_down_policy,omitempty"`
+		MainConnection     *string   `json:"main_connection,omitempty"`
+		MainConnectionName *string   `json:"main_connection_name,omitempty"`
+		MainConnectionGuid *string   `json:"main_connection_guid,omitempty"`
+		MainDownPolicy     *string   `json:"main_down_policy,omitempty"`
+		BypassLAN          *bool     `json:"bypass_lan,omitempty"`
+		BypassCIDRs        *[]string `json:"bypass_cidrs,omitempty"`
 	}
 	srv.Handle("settings.set", func(params json.RawMessage) (interface{}, error) {
 		var p SettingsSetParams
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
+		if p.MainDownPolicy != nil {
+			v := strings.ToLower(strings.TrimSpace(*p.MainDownPolicy))
+			if !config.ValidMainDownPolicy(v) {
+				return nil, fmt.Errorf("invalid main_down_policy %q (want fallback or block)", v)
+			}
+			p.MainDownPolicy = &v
+		}
+		var normalizedCIDRs []string
+		if p.BypassCIDRs != nil {
+			var err error
+			normalizedCIDRs, err = config.ValidateBypassCIDRs(*p.BypassCIDRs)
+			if err != nil {
+				return nil, err
+			}
+		}
+		autoMain := false
+		resolvedName, resolvedGuid := "", ""
+		if p.MainConnection != nil {
+			v := strings.TrimSpace(*p.MainConnection)
+			if v == "" {
+				v = "auto"
+			}
+			if strings.EqualFold(v, "auto") {
+				v = "auto"
+				autoMain = true
+			} else if err := eng.Table.Refresh(); err == nil {
+				if a, ok := eng.Table.Find(v); ok {
+					v = a.Name
+					resolvedName, resolvedGuid = a.Name, a.Guid
+				}
+			}
+			p.MainConnection = &v
+		}
 		err := store.Mutate(func(cfg *config.Config) error {
 			if p.MainConnection != nil {
 				cfg.Settings.MainConnection = *p.MainConnection
+				if autoMain {
+					cfg.Settings.MainConnectionName = ""
+					cfg.Settings.MainConnectionGuid = ""
+				} else if resolvedName != "" {
+					cfg.Settings.MainConnectionName = resolvedName
+					cfg.Settings.MainConnectionGuid = resolvedGuid
+				}
 			}
 			if p.MainConnectionName != nil {
 				cfg.Settings.MainConnectionName = *p.MainConnectionName
@@ -398,6 +494,12 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 			if p.MainDownPolicy != nil {
 				cfg.Settings.MainDownPolicy = *p.MainDownPolicy
 			}
+			if p.BypassLAN != nil {
+				cfg.Settings.BypassLAN = *p.BypassLAN
+			}
+			if p.BypassCIDRs != nil {
+				cfg.Settings.BypassCIDRs = normalizedCIDRs
+			}
 			return nil
 		})
 		if err != nil {
@@ -405,6 +507,7 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 		}
 		cur := store.Config()
 		eng.SetPolicy(cur.Settings.MainConnection, cur.Settings.MainDownPolicy)
+		eng.SetBypass(cur.Settings.BypassLAN, cur.Settings.BypassCIDRs)
 		srv.Broadcast(ipc.Event{Type: "settings", Data: cur.Settings})
 		return map[string]string{"status": "ok"}, nil
 	})
@@ -449,30 +552,17 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 }
 
 func cleanupLeftovers() {
+	// "relay" makes DelCaptureRoutes attempt both families. Cleanup must be
+	// strict, even when the engine itself ran with IPv6 set to "off".
 	if a, err := winsys.FindByName("Detour"); err == nil && a != nil {
-		winsys.DelCaptureRoutes(a.Index)
+		winsys.DelCaptureRoutes(a.Index, "relay")
 	}
 	rows, err := winsys.LeftoverCaptureRoutes()
 	if err == nil {
 		for _, r := range rows {
-			prefix, err := winsys.NetipFromRaw(r.DestinationPrefix.Prefix)
-			if err == nil {
-				var mask string
-				if prefix.IsUnspecified() {
-					mask = "128.0.0.0"
-				} else {
-					mask = "128.0.0.0"
-				}
-				_ = runCmd("route", "delete", prefix.String(), "mask", mask, "if", fmt.Sprint(r.InterfaceIndex))
-			}
+			_ = winsys.DeleteRoute(r)
 		}
 	}
-}
-
-func runCmd(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &windows.SysProcAttr{HideWindow: true}
-	return cmd.Run()
 }
 
 func runInteractive(h *serviceHandler) error {

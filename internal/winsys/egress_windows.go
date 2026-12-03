@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 // Package winsys groups the raw Windows networking syscalls (IP Helper, sockets,
 // process queries) the Detour engine needs. Each trick carries a WHY comment.

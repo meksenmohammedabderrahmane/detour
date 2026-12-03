@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+
+	"detour/internal/rules"
 )
 
 const (
-	CurrentVersion = 2
+	// 3 added bypass_lan / bypass_cidrs.
+	CurrentVersion = 3
 
 	DownPolicyAutomatic = "automatic"
 	DownPolicyBlock     = "block"
@@ -20,12 +25,46 @@ const (
 	MainDownPolicyBlock    = "block"
 )
 
+// ValidDownPolicy reports whether p is an accepted per-rule policy.
+func ValidDownPolicy(p string) bool {
+	return p == DownPolicyAutomatic || p == DownPolicyBlock
+}
+
+// ValidMainDownPolicy reports whether p is an accepted main-connection policy.
+func ValidMainDownPolicy(p string) bool {
+	return p == MainDownPolicyFallback || p == MainDownPolicyBlock
+}
+
+// ValidateBypassCIDRs rejects malformed prefixes and normalizes whitespace.
+// The returned slice is safe to persist.
+func ValidateBypassCIDRs(cidrs []string) ([]string, error) {
+	out := make([]string, 0, len(cidrs))
+	for _, raw := range cidrs {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid bypass CIDR %q: %w", raw, err)
+		}
+		out = append(out, p.Masked().String())
+	}
+	return out, nil
+}
+
 type Settings struct {
 	MainConnection     string `json:"main_connection"`      // "auto" or adapter name/guid
 	MainConnectionName string `json:"main_connection_name"` // friendly name
 	MainConnectionGuid string `json:"main_connection_guid"` // adapter GUID
 	MainDownPolicy     string `json:"main_down_policy"`     // "fallback" (default) or "block"
 	IPv6               string `json:"ipv6"`                 // "clamp" (default)
+	// BypassLAN keeps RFC1918/loopback/link-local/multicast destinations on
+	// their native Windows route instead of forcing them through a capture
+	// adapter. Default true; existing configs migrate to true.
+	BypassLAN bool `json:"bypass_lan"`
+	// BypassCIDRs adds user prefixes to the direct pass-through list.
+	BypassCIDRs []string `json:"bypass_cidrs,omitempty"`
 }
 
 type RuleEntry struct {
@@ -50,6 +89,7 @@ func DefaultConfig() *Config {
 			MainConnection: "auto",
 			MainDownPolicy: MainDownPolicyFallback,
 			IPv6:           "clamp",
+			BypassLAN:      true,
 		},
 		Rules: make(map[string]RuleEntry),
 	}
@@ -145,6 +185,11 @@ func (s *Store) load(path string) (*Config, error) {
 }
 
 func (s *Store) migrate(c *Config) *Config {
+	// Version 2 had no bypass fields; the zero value would silently disable
+	// LAN protection, so opt existing installs into the new default.
+	if c.Version < 3 {
+		c.Settings.BypassLAN = true
+	}
 	if c.Settings.MainConnection == "" {
 		c.Settings.MainConnection = "auto"
 	}
@@ -157,11 +202,19 @@ func (s *Store) migrate(c *Config) *Config {
 	if c.Rules == nil {
 		c.Rules = make(map[string]RuleEntry)
 	}
+	// Normalize rule keys on load: older builds accepted raw `rules.set` keys
+	// and the engine normalized them only in memory, so rules.json could hold
+	// `C:/Games/App.exe` while the live Set matched `c:\games\app.exe`.
+	normalized := make(map[string]RuleEntry, len(c.Rules))
 	for k, r := range c.Rules {
-		if r.DownPolicy == "" {
+		if r.DownPolicy == "" || !ValidDownPolicy(r.DownPolicy) {
 			r.DownPolicy = DownPolicyAutomatic
-			c.Rules[k] = r
 		}
+		normalized[rules.NormalizeKey(k)] = r
+	}
+	c.Rules = normalized
+	if c.Settings.MainDownPolicy != "" && !ValidMainDownPolicy(c.Settings.MainDownPolicy) {
+		c.Settings.MainDownPolicy = MainDownPolicyFallback
 	}
 	c.Version = CurrentVersion
 	return c
@@ -212,6 +265,7 @@ func (s *Store) clone(c *Config) *Config {
 	for k, v := range c.Rules {
 		out.Rules[k] = v
 	}
+	out.Settings.BypassCIDRs = append([]string(nil), c.Settings.BypassCIDRs...)
 	return &out
 }
 

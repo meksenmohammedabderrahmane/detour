@@ -1,4 +1,4 @@
-﻿// Package flowstat keeps the per-flow registry and the aggregated
+// Package flowstat keeps the per-flow registry and the aggregated
 // per-app × per-adapter byte counters. These counters are the SOURCE OF TRUTH
 // for "which adapter actually carried an app's traffic" (M0 requirement): the
 // engine wraps every app-bound conn and counts bytes itself.
@@ -31,6 +31,10 @@ type Flow struct {
 	Unknown bool           `json:"unknown"`       // attribution failed -> Automatic
 }
 
+// maxDelaySamples bounds the attribution-delay history. A fixed ring keeps
+// the per-flow hot path free of allocations and free of unbounded growth.
+const maxDelaySamples = 2048
+
 // Registry holds flows and aggregates.
 type Registry struct {
 	mu    sync.Mutex
@@ -43,20 +47,24 @@ type Registry struct {
 	attribOK      atomic.Int64
 	attribUnknown atomic.Int64
 
-	delays []int64 // ms samples, bounded
+	// delays is a ring buffer guarded by mu; counters never touch it.
+	delays     [maxDelaySamples]int64 // ms samples
+	delayHead  int
+	delayCount int
 
 	agg map[aggKey]*aggVal
 }
 
 type tracked struct {
-	f  Flow
-	up int64
-	dn int64
+	f   Flow
+	up  atomic.Int64
+	dn  atomic.Int64
+	agg *aggVal
 }
 type aggKey struct{ app, adapter string }
 type aggVal struct {
-	up, down int64
-	flows    int64
+	up, down atomic.Int64
+	flows    atomic.Int64
 }
 
 func New() *Registry {
@@ -64,14 +72,13 @@ func New() *Registry {
 }
 
 // Register assigns a fresh ID to *flow* and returns its counting handle.
-// WHY pointer input: the caller's log line prints the ID right after this  - 
+// WHY pointer input: the caller's log line prints the ID right after this  -
 // a value copy previously left the caller's copy at ID 0 (every flow line
 // logged "#0").
 func (r *Registry) Register(flow *Flow) *Handle {
 	r.mu.Lock()
 	r.seq++
 	flow.ID = r.seq
-	r.flows[r.seq] = &tracked{f: *flow}
 
 	k := aggKey{app: flow.App, adapter: flow.Adapter}
 	v, ok := r.agg[k]
@@ -79,11 +86,16 @@ func (r *Registry) Register(flow *Flow) *Handle {
 		v = &aggVal{}
 		r.agg[k] = v
 	}
-	v.flows++
+	v.flows.Add(1)
+	t := &tracked{f: *flow, agg: v}
+	r.flows[flow.ID] = t
 
-	if len(r.delays) < 10000 {
-		r.delays = append(r.delays, flow.DelayMs)
+	r.delays[r.delayHead] = flow.DelayMs
+	r.delayHead = (r.delayHead + 1) % len(r.delays)
+	if r.delayCount < len(r.delays) {
+		r.delayCount++
 	}
+	id := flow.ID
 	r.mu.Unlock()
 
 	if flow.Unknown {
@@ -92,65 +104,50 @@ func (r *Registry) Register(flow *Flow) *Handle {
 	} else {
 		r.attribOK.Add(1)
 	}
-	return &Handle{id: r.seq, reg: r}
+	return &Handle{id: id, reg: r, t: t, agg: v}
 }
 
 // Handle is the per-flow counting writer. The engine wraps its app-side and
 // net-side conns with these, so byte counts exactly mirror the relay.
+// The byte counters are atomics: AddUp/AddDown run on every relay chunk and
+// must never take the registry mutex (that would serialize all flows on one
+// lock and block status snapshots).
 type Handle struct {
-	id  uint64
-	reg *Registry
+	id   uint64
+	reg  *Registry
+	t    *tracked
+	agg  *aggVal
+	once sync.Once
 }
 
-func (h *Handle) AddUp(n int64)   { h.reg.totUp.Add(n); h.bumpUp(n) }
-func (h *Handle) AddDown(n int64) { h.reg.totDown.Add(n); h.bumpDown(n) }
-
-func (h *Handle) bumpUp(n int64) {
-	h.reg.mu.Lock()
-	if t := h.reg.flows[h.id]; t != nil {
-		t.up += n
-	}
-	k := h.reg.aggKeyLocked(h.id)
-	if v := h.reg.agg[k]; v != nil {
-		v.up += n
-	}
-	h.reg.mu.Unlock()
+func (h *Handle) AddUp(n int64) {
+	h.reg.totUp.Add(n)
+	h.t.up.Add(n)
+	h.agg.up.Add(n)
 }
 
-func (h *Handle) bumpDown(n int64) {
-	h.reg.mu.Lock()
-	if t := h.reg.flows[h.id]; t != nil {
-		t.dn += n
-	}
-	k := h.reg.aggKeyLocked(h.id)
-	if v := h.reg.agg[k]; v != nil {
-		v.down += n
-	}
-	h.reg.mu.Unlock()
-}
-
-// aggKeyLocked looks up a flow's aggregate key (must hold r.mu).
-func (r *Registry) aggKeyLocked(id uint64) aggKey {
-	if t := r.flows[id]; t != nil {
-		return aggKey{app: t.f.App, adapter: t.f.Adapter}
-	}
-	return aggKey{}
+func (h *Handle) AddDown(n int64) {
+	h.reg.totDown.Add(n)
+	h.t.dn.Add(n)
+	h.agg.down.Add(n)
 }
 
 // Close removes the flow row from the live table and closes its aggregate
 // flow count (aggregated byte totals stay). MUST be called by the relay when
-// a connection ends, else the live table grows without bound.
+// a connection ends, else the live table grows without bound. Idempotent:
+// relay paths can close both wrappers on error.
 func (h *Handle) Close() {
-	h.reg.mu.Lock()
-	t := h.reg.flows[h.id]
-	if t != nil {
-		delete(h.reg.flows, h.id)
-		if v, ok := h.reg.agg[aggKey{app: t.f.App, adapter: t.f.Adapter}]; ok {
-			v.flows--
+	h.once.Do(func() {
+		h.reg.mu.Lock()
+		if t := h.reg.flows[h.id]; t != nil {
+			delete(h.reg.flows, h.id)
+			t.agg.flows.Add(-1)
 		}
-	}
-	h.reg.mu.Unlock()
+		h.reg.mu.Unlock()
+	})
 }
+
+// Snapshot is the point-in-time status view written to
 // %ProgramData%\Detour\status.json so a NON-elevated `detour status` in
 // another console can read it while the privileged engine runs (same machine,
 // shared filesystem  -  this is M1's lego-brick IPC stand-in, not a design
@@ -200,15 +197,22 @@ func (r *Registry) Snapshot() Snapshot {
 	r.mu.Lock()
 	flows := make([]Flow, 0, len(r.flows))
 	for _, t := range r.flows {
-		t.f.Up = t.up
-		t.f.Down = t.dn
+		t.f.Up = t.up.Load()
+		t.f.Down = t.dn.Load()
 		flows = append(flows, t.f)
 	}
 	groups := make([]GroupCounters, 0, len(r.agg))
 	for k, v := range r.agg {
-		groups = append(groups, GroupCounters{App: k.app, Adapter: k.adapter, Up: v.up, Down: v.down, Flows: v.flows})
+		groups = append(groups, GroupCounters{
+			App: k.app, Adapter: k.adapter,
+			Up: v.up.Load(), Down: v.down.Load(), Flows: v.flows.Load(),
+		})
 	}
-	delays := append([]int64(nil), r.delays...)
+	delays := make([]int64, 0, r.delayCount)
+	start := (r.delayHead - r.delayCount + len(r.delays)) % len(r.delays)
+	for i := 0; i < r.delayCount; i++ {
+		delays = append(delays, r.delays[(start+i)%len(r.delays)])
+	}
 	r.mu.Unlock()
 
 	sort.Slice(flows, func(i, j int) bool { return flows[i].ID > flows[j].ID })

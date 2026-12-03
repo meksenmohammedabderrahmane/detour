@@ -34,7 +34,7 @@ func Parse(s string) (key, adapter string, err error) {
 	if i < 0 {
 		return "", "", fmt.Errorf("invalid rule %q: want <app>=<adapter>", s)
 	}
-	key = normalizeKey(strings.TrimSpace(s[:i]))
+	key = NormalizeKey(s[:i])
 	adapter = strings.TrimSpace(s[i+1:])
 	if key == "" || adapter == "" {
 		return "", "", errors.New("rule key and adapter must both be non-empty")
@@ -78,7 +78,7 @@ func (s *Set) SetRule(key, adapter, adapterGuid, downPolicy string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	norm := normalizeKey(key)
+	norm := NormalizeKey(key)
 	if downPolicy == "" {
 		downPolicy = "automatic"
 	}
@@ -112,7 +112,7 @@ func (s *Set) Delete(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	norm := normalizeKey(key)
+	norm := NormalizeKey(key)
 	for i := range s.byKey {
 		if s.byKey[i].key == norm {
 			s.byKey = append(s.byKey[:i], s.byKey[i+1:]...)
@@ -130,7 +130,7 @@ func (s *Set) Lookup(exePath string) (Rule, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	norm := normalizeKey(cleanPath(exePath))
+	norm := NormalizeKey(cleanPath(exePath))
 	for _, r := range s.byKey {
 		if norm == r.key || strings.HasSuffix(norm, "\\"+r.key) {
 			return r, true
@@ -157,7 +157,10 @@ func (s *Set) List() []Rule {
 	return append([]Rule(nil), s.byKey...)
 }
 
-func normalizeKey(s string) string {
+// NormalizeKey is the single canonical form for rule keys. Both the persisted
+// config map and the live engine Set MUST use it, otherwise `C:/Games/x.exe`
+// in rules.json never matches `c:\games\x.exe` in memory.
+func NormalizeKey(s string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "/", "\\")
 }
 

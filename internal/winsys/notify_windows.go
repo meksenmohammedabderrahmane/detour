@@ -3,8 +3,8 @@
 package winsys
 
 import (
-	"syscall"
 	"sync/atomic"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )

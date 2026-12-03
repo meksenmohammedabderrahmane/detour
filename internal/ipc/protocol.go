@@ -39,12 +39,16 @@ func WriteMsg(w io.Writer, v interface{}) error {
 		return fmt.Errorf("message too large: %d > %d", len(data), maxMessageSize)
 	}
 
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(data)))
-	if _, err := w.Write(lenBuf[:]); err != nil {
-		return err
+	// WHY one write: a named pipe is a byte stream, but sending the header
+	// and body separately made the peer issue two reads and exposed partial
+	// writes between them. One buffer is one WriteFile and one completion.
+	buf := make([]byte, 4+len(data))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(data)))
+	copy(buf[4:], data)
+	n, err := w.Write(buf)
+	if err == nil && n != len(buf) {
+		return io.ErrShortWrite
 	}
-	_, err = w.Write(data)
 	return err
 }
 

@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 // detour is the Windows per-app network routing CLI and service.
 package main
@@ -14,9 +14,9 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -243,6 +243,10 @@ func cmdRules(args []string) error {
 		}
 		app := posArgs[0]
 		adapter := posArgs[1]
+		downPolicy = strings.ToLower(strings.TrimSpace(downPolicy))
+		if !config.ValidDownPolicy(downPolicy) {
+			return fmt.Errorf("invalid --down-policy %q (want automatic or block)", downPolicy)
+		}
 
 		var res map[string]string
 		params := map[string]string{
@@ -303,24 +307,52 @@ func cmdSettings(args []string) error {
 		}
 		fmt.Printf("  Main Down Policy:    %s\n", res.Settings.MainDownPolicy)
 		fmt.Printf("  IPv6 Mode:           %s\n", res.Settings.IPv6)
+		fmt.Printf("  Bypass LAN:          %v\n", res.Settings.BypassLAN)
+		if len(res.Settings.BypassCIDRs) > 0 {
+			fmt.Printf("  Bypass CIDRs:        %s\n", strings.Join(res.Settings.BypassCIDRs, ", "))
+		}
 		return nil
 
 	case "set":
 		fs := flag.NewFlagSet("settings set", flag.ContinueOnError)
 		mainConn := fs.String("main-connection", "", "main connection (auto or adapter name/guid)")
 		mainPolicy := fs.String("main-down-policy", "", "main down policy (fallback or block)")
+		bypassLAN := fs.String("bypass-lan", "", "keep LAN/loopback/multicast traffic on the native route (true or false)")
+		bypassCIDRs := fs.String("bypass-cidrs", "", "comma-separated extra CIDRs to bypass, or 'none' to clear")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		params := make(map[string]string)
+		params := make(map[string]interface{})
 		if *mainConn != "" {
-			params["main_connection"] = *mainConn
+			params["main_connection"] = strings.TrimSpace(*mainConn)
 		}
 		if *mainPolicy != "" {
-			params["main_down_policy"] = *mainPolicy
+			p := strings.ToLower(strings.TrimSpace(*mainPolicy))
+			if !config.ValidMainDownPolicy(p) {
+				return fmt.Errorf("invalid --main-down-policy %q (want fallback or block)", p)
+			}
+			params["main_down_policy"] = p
+		}
+		if *bypassLAN != "" {
+			b, err := strconv.ParseBool(*bypassLAN)
+			if err != nil {
+				return fmt.Errorf("invalid --bypass-lan %q (want true or false)", *bypassLAN)
+			}
+			params["bypass_lan"] = b
+		}
+		if *bypassCIDRs != "" {
+			var cidrs []string
+			if !strings.EqualFold(strings.TrimSpace(*bypassCIDRs), "none") {
+				for _, c := range strings.Split(*bypassCIDRs, ",") {
+					if c = strings.TrimSpace(c); c != "" {
+						cidrs = append(cidrs, c)
+					}
+				}
+			}
+			params["bypass_cidrs"] = cidrs
 		}
 		if len(params) == 0 {
-			return fmt.Errorf("specify at least one setting (--main-connection or --main-down-policy)")
+			return fmt.Errorf("specify at least one setting (--main-connection, --main-down-policy, --bypass-lan or --bypass-cidrs)")
 		}
 
 		var res map[string]string
@@ -528,14 +560,11 @@ func cmdCleanup() error {
 		return fmt.Errorf("detour cleanup needs an elevated console")
 	}
 	if a != nil {
-		winsys.DelCaptureRoutes(a.Index)
+		winsys.DelCaptureRoutes(a.Index, "relay")
 		fmt.Printf("removed capture routes on adapter \"Detour\" (idx %d)\n", a.Index)
 	}
 	for _, r := range rows {
-		prefix, err := winsys.NetipFromRaw(r.DestinationPrefix.Prefix)
-		if err == nil {
-			_ = exec.Command("route", "delete", prefix.String(), "mask", "128.0.0.0", "if", fmt.Sprint(r.InterfaceIndex)).Run()
-		}
+		_ = winsys.DeleteRoute(r)
 	}
 	return nil
 }

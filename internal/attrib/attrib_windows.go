@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 // Package attrib maps a flow's (proto, local, remote) tuple to the PID+exe
 // that owns it, retrying briefly to cover the race between a connection's
@@ -38,6 +38,17 @@ var selfPID = uint32(0)
 
 func SetSelf(pid uint32) { selfPID = pid }
 
+const (
+	// WHY a short TTL keyed by the full local tuple: a bare port mapped to a
+	// stale PID for 60s, so a recycled ephemeral port could send another app's
+	// datagrams through the wrong adapter. Five seconds bounds that window and
+	// the validation below re-checks ownership after the first second.
+	udpCacheTTL           = 5 * time.Second
+	udpUnattributedTTL    = 2 * time.Second
+	udpCacheValidateAfter = 1 * time.Second
+	udpCacheMaxEntries    = 4096
+)
+
 type udpPortCacheEntry struct {
 	res Result
 	at  time.Time
@@ -45,18 +56,15 @@ type udpPortCacheEntry struct {
 
 var (
 	udpPortMu    sync.RWMutex
-	udpPortCache = map[uint16]udpPortCacheEntry{}
+	udpPortCache = map[netip.AddrPort]udpPortCacheEntry{}
 )
 
 // Owner returns the owning process for the given 5-tuple, or unknown.
 func Owner(proto string, local, remote netip.AddrPort) Result {
 	if proto == "udp" {
-		udpPortMu.RLock()
-		if entry, ok := udpPortCache[local.Port()]; ok && time.Since(entry.at) < 60*time.Second {
-			udpPortMu.RUnlock()
-			return entry.res
+		if res, ok := cachedUDPOwner(local); ok {
+			return res
 		}
-		udpPortMu.RUnlock()
 	}
 
 	deadline := time.Now().Add(maxWait)
@@ -72,24 +80,93 @@ func Owner(proto string, local, remote netip.AddrPort) Result {
 		if r.Attributed {
 			r.Delay = time.Since(start)
 			if proto == "udp" {
-				udpPortMu.Lock()
-				udpPortCache[local.Port()] = udpPortCacheEntry{res: r, at: time.Now()}
-				udpPortMu.Unlock()
+				storeUDPOwner(local, r)
 			}
 			return r
 		}
 		if time.Now().After(deadline) {
 			r.Delay = maxWait
 			if proto == "udp" {
-				udpPortMu.Lock()
-				// Cache unattributed entry so subsequent packets do not stall 250ms
-				udpPortCache[local.Port()] = udpPortCacheEntry{res: r, at: time.Now()}
-				udpPortMu.Unlock()
+				// Cache unattributed briefly so a burst does not pay 250ms per
+				// datagram, but retry attribution soon instead of pinning the
+				// flow to "unknown" for a minute.
+				storeUDPOwner(local, r)
 			}
 			return r
 		}
 		time.Sleep(step)
 	}
+}
+
+// cachedUDPOwner returns a cache hit only while the recorded owner still owns
+// a socket for that local tuple. Validation costs one IP Helper read per
+// second per active UDP flow, far cheaper than a 250ms attribution retry.
+func cachedUDPOwner(local netip.AddrPort) (Result, bool) {
+	now := time.Now()
+	udpPortMu.RLock()
+	entry, ok := udpPortCache[local]
+	udpPortMu.RUnlock()
+	if !ok {
+		return Result{}, false
+	}
+	ttl := udpCacheTTL
+	if entry.res.PID == 0 {
+		ttl = udpUnattributedTTL
+	}
+	age := now.Sub(entry.at)
+	if age >= ttl {
+		udpPortMu.Lock()
+		delete(udpPortCache, local)
+		udpPortMu.Unlock()
+		return Result{}, false
+	}
+	if age < udpCacheValidateAfter {
+		return entry.res, true
+	}
+	if entry.res.PID != 0 && udpOwnerStillMatches(entry.res.PID, local) {
+		entry.at = now
+		udpPortMu.Lock()
+		udpPortCache[local] = entry
+		udpPortMu.Unlock()
+		return entry.res, true
+	}
+	udpPortMu.Lock()
+	delete(udpPortCache, local)
+	udpPortMu.Unlock()
+	return Result{}, false
+}
+
+func storeUDPOwner(local netip.AddrPort, res Result) {
+	now := time.Now()
+	udpPortMu.Lock()
+	defer udpPortMu.Unlock()
+	if len(udpPortCache) >= udpCacheMaxEntries {
+		for k, e := range udpPortCache {
+			if now.Sub(e.at) >= udpCacheTTL {
+				delete(udpPortCache, k)
+			}
+		}
+		if len(udpPortCache) >= udpCacheMaxEntries {
+			udpPortCache = map[netip.AddrPort]udpPortCacheEntry{}
+		}
+	}
+	udpPortCache[local] = udpPortCacheEntry{res: res, at: now}
+}
+
+func udpOwnerStillMatches(pid uint32, local netip.AddrPort) bool {
+	rows, err := winsys.UDPSnapshot()
+	if err != nil {
+		// Transient table failure: keep the existing decision rather than
+		// introducing a 250ms stall into an active real-time flow.
+		return true
+	}
+	for _, row := range rows {
+		if row.PID == pid && row.Local.Port() == local.Port() &&
+			(row.Local.Addr().IsUnspecified() || row.Local == local) {
+			return true
+		}
+	}
+	return false
 }
 
 func ownerTCP(local, remote netip.AddrPort) Result {

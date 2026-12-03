@@ -47,7 +47,13 @@ func ntToDosPath(ntPath string) string {
 	defer dosMapMu.RUnlock()
 	lower := strings.ToLower(ntPath)
 	for dev, drive := range dosMap {
-		if strings.HasPrefix(lower, dev) {
+		if !strings.HasPrefix(lower, dev) {
+			continue
+		}
+		// WHY the boundary check: a plain prefix match maps
+		// \Device\HarddiskVolume10 onto the volume-1 drive, sending every
+		// path on that volume to a drive letter that belongs to another disk.
+		if len(lower) == len(dev) || lower[len(dev)] == '\\' {
 			return drive + ntPath[len(dev):]
 		}
 	}
@@ -91,11 +97,11 @@ func exePathHandleLess(pid uint32) (string, bool) {
 
 // ExePath resolves a PID to its image path.
 //
-// 1. First tries handle-less identification (NtQuerySystemInformation with
-//    SystemProcessIdInformation), which opens NO process handles.
-// 2. If handle-less identification fails, falls back to OpenProcess with
-//    PROCESS_QUERY_LIMITED_INFORMATION only, queries creation time and image name,
-//    closes the handle immediately, and caches per PID + start time.
+//  1. First tries handle-less identification (NtQuerySystemInformation with
+//     SystemProcessIdInformation), which opens NO process handles.
+//  2. If handle-less identification fails, falls back to OpenProcess with
+//     PROCESS_QUERY_LIMITED_INFORMATION only, queries creation time and image name,
+//     closes the handle immediately, and caches per PID + start time.
 func ExePath(pid uint32) (string, bool) {
 	if pid == 0 {
 		return "", false

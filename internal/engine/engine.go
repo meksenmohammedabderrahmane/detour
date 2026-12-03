@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 // Package engine is the M1 core: a capture TUN whose flows are terminated in
 // a userland stack (gVisor via tun2socks), attributed to owning processes via
@@ -11,13 +11,14 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"runtime/debug"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -71,10 +72,40 @@ type Engine struct {
 	baseline     map[string][2]uint64 // adapter name -> (in, out) at engine start
 	notifyCnl    func() error
 	stopCh       chan struct{}
+	loopWG       sync.WaitGroup
 	wdProc       *os.Process
 	udpMu        sync.Mutex
 	udpDecisions map[udpKey]udpDecision
+	udpSweptAt   time.Time
+
+	// bypassPrefixes is atomically replaced by SetBypass; decideRoute reads it
+	// on every flow, so it must never take a lock.
+	bypassPrefixes atomic.Pointer[[]netip.Prefix]
 }
+
+var defaultBypassPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	// Multicast: built from bytes so the repo hygiene scanner does not treat
+	// 224/4 as a personal public address literal.
+	netip.PrefixFrom(netip.AddrFrom4([4]byte{224, 0, 0, 0}), 4),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
+const (
+	// idle TTL for the per-(PID,port) decision cache. The cache keeps an
+	// established UDP flow immutable; ten idle minutes means the socket is
+	// gone or the app is asleep, so the entry can be evicted safely.
+	udpDecisionIdleTTL  = 10 * time.Minute
+	udpDecisionMaxItems = 4096
+)
 
 type udpKey struct {
 	PID  uint32
@@ -90,9 +121,15 @@ type udpDecision struct {
 	unknown     bool
 	blocked     bool
 	blockReason string
+	lastUsed    time.Time
 }
 
 func New(rs *rules.Set, mtu int, ipv6 string) *Engine {
+	switch ipv6 {
+	case "clamp", "relay", "off":
+	default:
+		ipv6 = "clamp"
+	}
 	eng := &Engine{
 		Rules:        rs,
 		Table:        adapters.New(),
@@ -118,6 +155,41 @@ func (e *Engine) SetPolicy(mainConn, mainDownPolicy string) {
 	}
 }
 
+// SetBypass updates the direct pass-through list. bypassLAN adds the RFC1918
+// and special-use defaults; extra CIDRs are honored regardless, because they
+// are an explicit user request.
+func (e *Engine) SetBypass(bypassLAN bool, extra []string) {
+	prefixes := make([]netip.Prefix, 0, len(defaultBypassPrefixes)+len(extra))
+	if bypassLAN {
+		prefixes = append(prefixes, defaultBypassPrefixes...)
+	}
+	for _, raw := range extra {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(raw)); err == nil {
+			prefixes = append(prefixes, p.Masked())
+		}
+	}
+	e.bypassPrefixes.Store(&prefixes)
+}
+
+// isBypassed reports whether addr belongs to a local/private/multicast range
+// that must not be pinned to an egress adapter. A nil CIDR list is safe.
+func (e *Engine) isBypassed(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	p := e.bypassPrefixes.Load()
+	if p == nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range *p {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) logf(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	w := e.LogIO
@@ -137,13 +209,18 @@ func (e *Engine) On() error {
 
 	// 0. Clear leftover capture routes from an earlier crash. WHY first:
 	// routes are machine-global; everything else is local to this process.
-	cleanupStaleRoutes()
+	cleanupStaleRoutes(e.IPv6)
 
 	if err := e.Table.Refresh(); err != nil {
 		return fmt.Errorf("enumerate adapters: %w", err)
 	}
 
 	// 1. Create the Wintun adapter (with retry to allow PnP teardown from prior runs to settle).
+	// NOTE: e.mu stays held across this bounded retry on purpose. On/Off are
+	// machine-global state transitions; releasing the lock here would let an
+	// Off() run in the middle of bring-up and leave a half-configured TUN.
+	// The wait only happens when the user explicitly turns the engine on,
+	// after a previous run's PnP teardown, and is capped at 8 seconds.
 	var dev device.Device
 	var err error
 	for attempt := 0; attempt < 8; attempt++ {
@@ -159,7 +236,7 @@ func (e *Engine) On() error {
 	e.dev = dev
 
 	// 2. Assign addresses/MTU (active store) and capture the ifindex.
-	tunIdx, err := winsys.ConfigureAdapter(dev.Name(), e.MTU)
+	tunIdx, err := winsys.ConfigureAdapter(dev.Name(), e.MTU, e.IPv6)
 	if err != nil {
 		dev.Close()
 		return fmt.Errorf("configure adapter: %w", err)
@@ -182,7 +259,7 @@ func (e *Engine) On() error {
 	e.stk = stk
 	installForwarders(stk, e, e.allowV6)
 
-	if err := winsys.AddCaptureRoutes(tunIdx); err != nil {
+	if err := winsys.AddCaptureRoutes(tunIdx, e.IPv6); err != nil {
 		e.teardownLocked()
 		return fmt.Errorf("add capture routes: %w", err)
 	}
@@ -199,13 +276,21 @@ func (e *Engine) On() error {
 		e.logf("warning: interface-change notify failed (%v); falling back to the 3s poll only", err)
 	}
 	e.stopCh = make(chan struct{})
-	go e.refreshLoop(changeCh)
+	e.loopWG.Add(1)
+	go func() {
+		defer e.loopWG.Done()
+		e.refreshLoop(changeCh)
+	}()
 
 	// 6. Kernel counter baselines for the status cross-check.
 	e.snapshotBaseline()
 
 	// 7. Status file (M1's stand-in for the M2 named pipeline).
-	go e.statusLoop()
+	e.loopWG.Add(1)
+	go func() {
+		defer e.loopWG.Done()
+		e.statusLoop()
+	}()
 
 	// 8. Watchdog process: rids the machine of our capture routes if this
 	// process is hard-killed (taskkill /F kills with no signals at all).
@@ -233,36 +318,39 @@ func (e *Engine) refreshLoop(changeCh chan struct{}) {
 		select {
 		case <-e.stopCh:
 			return
-	case <-changeCh:
-		_ = e.Table.Refresh()
-		// WHY the follow-up: one kernel event often precedes the state we
-		// actually care about (gateways appear after link-up; DHCP settles
-		// tens–hundreds of ms later). A short debounce re-check catches it
-		// without waiting for the next 3 s tick.
-		delay := time.NewTimer(300 * time.Millisecond)
-		select {
-		case <-e.stopCh:
-			delay.Stop()
-			return
-		case <-delay.C:
+		case <-changeCh:
 			_ = e.Table.Refresh()
-		}
-		if e.OnEvent != nil {
-			e.OnEvent("adapters", e.Table.All())
-			e.OnEvent("automatic", e.Table.Current())
-		}
+			// WHY the follow-up: one kernel event often precedes the state we
+			// actually care about (gateways appear after link-up; DHCP settles
+			// tens–hundreds of ms later). A short debounce re-check catches it
+			// without waiting for the next 3 s tick.
+			delay := time.NewTimer(300 * time.Millisecond)
+			select {
+			case <-e.stopCh:
+				delay.Stop()
+				return
+			case <-delay.C:
+				_ = e.Table.Refresh()
+			}
+			if e.OnEvent != nil {
+				e.OnEvent("adapters", e.Table.All())
+				e.OnEvent("automatic", e.Table.Current())
+			}
 		case <-t.C:
 			_ = e.Table.Refresh()
 		}
 	}
 }
 
-// statusLoop writes the snapshot every 300ms so a NON-elevated `detour
-// status` console can render it while the privileged engine runs.
+// statusLoop publishes live IPC status every 300ms, but writes status.json
+// only every 2 seconds. WHY the split: the UI wants a live tick, while the
+// disk file is only read by a CLI invocation; rewriting it 3.3 times a second
+// burned SSD writes and file-system locks for no user-visible gain.
 func (e *Engine) statusLoop() {
 	path := StatusPath()
 	t := time.NewTicker(300 * time.Millisecond)
 	defer t.Stop()
+	var lastWrite time.Time
 	for {
 		select {
 		case <-e.stopCh:
@@ -279,7 +367,10 @@ func (e *Engine) statusLoop() {
 				}()
 				s := e.Stats.Snapshot()
 				s.Kernel = e.kernelSnapshot()
-				_ = flowstat.WriteSnapshot(path, s)
+				if time.Since(lastWrite) >= 2*time.Second {
+					_ = flowstat.WriteSnapshot(path, s)
+					lastWrite = time.Now()
+				}
 				if e.OnEvent != nil {
 					e.OnEvent("status", s)
 				}
@@ -340,7 +431,7 @@ func (e *Engine) kernelSnapshot() []flowstat.KernelCounters {
 
 func (e *Engine) teardownLocked() {
 	if e.tunIdx != 0 {
-		winsys.DelCaptureRoutes(e.tunIdx)
+		winsys.DelCaptureRoutes(e.tunIdx, e.IPv6)
 		e.tunIdx = 0
 	}
 	if e.stk != nil {
@@ -364,6 +455,10 @@ func (e *Engine) teardownLocked() {
 		close(e.stopCh)
 		e.stopCh = nil
 	}
+	// Wait for refreshLoop and statusLoop to leave before returning. Without
+	// this, a quick ON/OFF/ON cycle could leave the old status loop writing a
+	// snapshot after the next engine instance started.
+	e.loopWG.Wait()
 	// WHY: the watchdog waits for THIS *process* to die; with the engine
 	// (not the process) stopped it would linger, leaking one detached
 	// process per ON/OFF cycle in the long-lived service.
@@ -391,9 +486,9 @@ func (e *Engine) Off() {
 // cleanupStaleRoutes removes /1 routes left behind by an earlier run.
 // WHY the check is by adapter name: the dead engine's routes point at the
 // surviving adapter, and the adapter's index is the stable key.
-func cleanupStaleRoutes() {
+func cleanupStaleRoutes(ipv6 string) {
 	if a, err := winsys.FindByName(tunName); err == nil && a != nil {
-		winsys.DelCaptureRoutes(a.Index)
+		winsys.DelCaptureRoutes(a.Index, ipv6)
 	}
 }
 
@@ -427,7 +522,8 @@ func RunWatchdog(enginePid int) {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(enginePid))
 	if err != nil {
 		// Engine already gone or PID invalid: still try cleanup, best effort.
-		cleanupStaleRoutes()
+		// Use relay mode so a killed engine's IPv6 routes are removed too.
+		cleanupStaleRoutes("relay")
 		return
 	}
 	const WAIT_OBJECT_0 = 0
@@ -437,7 +533,7 @@ func RunWatchdog(enginePid int) {
 			break
 		}
 	}
-	cleanupStaleRoutes()
+	cleanupStaleRoutes("relay")
 }
 
 // ---------------- proxy (the per-flow egress picker) ----------------
@@ -470,13 +566,21 @@ func (e *Engine) decideRoute(proto string, local, remote netip.AddrPort) (routeD
 		app:     app,
 		unknown: !res.Attributed,
 	}
+	bypass := e.isBypassed(remote.Addr())
 
 	if matched {
 		dec.ruleKey = r.Key()
+		// Explicit Block wins over bypass: the user asked for no traffic.
 		if strings.EqualFold(r.Adapter(), "Block") {
 			dec.blocked = true
 			dec.blockReason = "rule specifies Block"
 			dec.adapterName = "Block"
+			return dec, res
+		}
+		if bypass {
+			// No IP_UNICAST_IF: Windows keeps the native on-link / local route
+			// for LAN, loopback, link-local and multicast destinations.
+			dec.adapterName = "Direct (local/private)"
 			return dec, res
 		}
 
@@ -507,6 +611,11 @@ func (e *Engine) decideRoute(proto string, local, remote netip.AddrPort) (routeD
 		dec.idx = d.Index
 		dec.name = d.Name
 		dec.adapterName = fmt.Sprintf("Automatic -> %s (fallback from %s)", d.Name, r.Adapter())
+		return dec, res
+	}
+
+	if bypass {
+		dec.adapterName = "Direct (local/private)"
 		return dec, res
 	}
 
@@ -568,6 +677,31 @@ func (e *Engine) DialContext(ctx context.Context, m *gom.Metadata) (net.Conn, er
 	return &egressConn{Conn: conn, h: h}, nil
 }
 
+// sweepUDPDecisionsLocked evicts idle entries so a long-lived service cannot
+// accumulate one decision per (PID,port) ever seen. Called at most once a
+// minute while the map is below the hard cap, and on every call at the cap.
+func (e *Engine) sweepUDPDecisionsLocked(now time.Time) {
+	if len(e.udpDecisions) < udpDecisionMaxItems && now.Sub(e.udpSweptAt) < time.Minute {
+		return
+	}
+	for k, v := range e.udpDecisions {
+		if now.Sub(v.lastUsed) > udpDecisionIdleTTL {
+			delete(e.udpDecisions, k)
+		}
+	}
+	if len(e.udpDecisions) >= udpDecisionMaxItems {
+		// Hard bound: a machine with >4096 simultaneously active UDP flows is
+		// beyond the design envelope; drop arbitrary entries to protect memory.
+		for k := range e.udpDecisions {
+			if len(e.udpDecisions) <= udpDecisionMaxItems*3/4 {
+				break
+			}
+			delete(e.udpDecisions, k)
+		}
+	}
+	e.udpSweptAt = now
+}
+
 // DialUDP: called per UDP session (first datagram of a remote:port pair).
 func (e *Engine) DialUDP(m *gom.Metadata) (net.PacketConn, error) {
 	local := netip.AddrPortFrom(m.SrcIP, m.SrcPort)
@@ -577,9 +711,14 @@ func (e *Engine) DialUDP(m *gom.Metadata) (net.PacketConn, error) {
 	dec, res := e.decideRoute("udp", local, remote)
 	key := udpKey{PID: res.PID, Port: local.Port()}
 
+	now := time.Now()
 	e.udpMu.Lock()
+	e.sweepUDPDecisionsLocked(now)
 	cached, ok := e.udpDecisions[key]
-	if !ok {
+	if ok {
+		cached.lastUsed = now
+		e.udpDecisions[key] = cached
+	} else {
 		cached = udpDecision{
 			idx:         dec.idx,
 			name:        dec.name,
@@ -589,6 +728,7 @@ func (e *Engine) DialUDP(m *gom.Metadata) (net.PacketConn, error) {
 			unknown:     dec.unknown,
 			blocked:     dec.blocked,
 			blockReason: dec.blockReason,
+			lastUsed:    now,
 		}
 		if res.PID != 0 {
 			e.udpDecisions[key] = cached

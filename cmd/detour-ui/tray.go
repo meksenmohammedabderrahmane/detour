@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 // tray.go: system tray icon (fyne.io/systray, pure Go on Windows). The tray
 // mirrors the window: open the window, toggle start-with-Windows, and quit.
@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	procGetAncestor          = user32.NewProc("GetAncestor")
-	procShowWindow           = user32.NewProc("ShowWindow")
-	procSetForegroundWindow  = user32.NewProc("SetForegroundWindow")
+	procGetAncestor         = user32.NewProc("GetAncestor")
+	procShowWindow          = user32.NewProc("ShowWindow")
+	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
 )
 
 //go:embed assets/tray.ico
@@ -37,17 +37,28 @@ func trayOnReady() {
 
 	// WHY goroutines per item: systray won't enter its native loop until
 	// onReady returns; blocking here would freeze the tray.
-	go func() { for range mOpen.ClickedCh { showWindow() } }()
-	go func() { for range mAuto.ClickedCh {
-		if mAuto.Checked() {
-			mAuto.Uncheck()
-			_ = setStartWithWindows(false)
-		} else {
-			mAuto.Check()
-			_ = setStartWithWindows(true)
+	go func() {
+		for range mOpen.ClickedCh {
+			showWindow()
 		}
-	} }()
-	go func() { for range mQuit.ClickedCh { systray.Quit(); terminateWindow() } }()
+	}()
+	go func() {
+		for range mAuto.ClickedCh {
+			if mAuto.Checked() {
+				mAuto.Uncheck()
+				_ = setStartWithWindows(false)
+			} else {
+				mAuto.Check()
+				_ = setStartWithWindows(true)
+			}
+		}
+	}()
+	go func() {
+		for range mQuit.ClickedCh {
+			systray.Quit()
+			terminateWindow()
+		}
+	}()
 }
 
 func trayOnExit() {}

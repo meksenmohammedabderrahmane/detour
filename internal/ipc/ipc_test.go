@@ -53,6 +53,57 @@ func TestIPC_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestListenRejectsInvalidSID(t *testing.T) {
+	pipeName := fmt.Sprintf(`\\.\pipe\DetourTest_BadSID_%d_%d`, os.Getpid(), time.Now().UnixNano())
+	bad := []string{
+		"not-a-sid",
+		"S-1-1-0)(A;;GA;;;WD",
+		"S-1-5-21-abc",
+		"S-1-5-21-1-2-3-4\\evil",
+	}
+	for _, sid := range bad {
+		if l, err := Listen(pipeName, sid); err == nil {
+			_ = l.Close()
+			t.Fatalf("Listen accepted invalid SID %q", sid)
+		}
+	}
+}
+
+func TestListenerStopUnblocksServe(t *testing.T) {
+	pipeName := fmt.Sprintf(`\\.\pipe\DetourTest_Stop_%d_%d`, os.Getpid(), time.Now().UnixNano())
+
+	sid, err := CurrentUserSID()
+	if err != nil {
+		t.Fatalf("CurrentUserSID: %v", err)
+	}
+	l, err := Listen(pipeName, sid)
+	if err != nil {
+		t.Fatalf("Listen failed: %v", err)
+	}
+	srv := NewServer(l)
+
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve() }()
+
+	// Let Serve enter the overlapped ConnectNamedPipe wait.
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	if err := srv.Stop(); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve returned error after Stop: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("Stop took %v, want immediate unblock", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Serve did not return after Stop; listener shutdown is blocked")
+	}
+}
+
 func TestIPC_NonBlockingBroadcast(t *testing.T) {
 	pipeName := fmt.Sprintf(`\\.\pipe\DetourTest_Events_%d_%d`, os.Getpid(), time.Now().UnixNano())
 

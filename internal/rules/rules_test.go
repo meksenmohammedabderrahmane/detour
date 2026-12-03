@@ -11,6 +11,37 @@ func newSetForTest(t *testing.T, pairs []string) *Set {
 	return s
 }
 
+func TestNormalizeKey(t *testing.T) {
+	cases := map[string]string{
+		"  C:/Program Files/App.EXE ": `c:\program files\app.exe`,
+		`C:\Games\App.exe`:            `c:\games\app.exe`,
+		"curl.exe":                    "curl.exe",
+	}
+	for in, want := range cases {
+		if got := NormalizeKey(in); got != want {
+			t.Errorf("NormalizeKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSetRuleNormalizesKey(t *testing.T) {
+	s := newSetForTest(t, nil)
+	s.SetRule("C:/Games/App.exe", "Wi-Fi", "guid", "automatic")
+	r, ok := s.Lookup(`c:\games\app.exe`)
+	if !ok {
+		t.Fatal("normalized rule did not match")
+	}
+	if r.Key() != `c:\games\app.exe` {
+		t.Errorf("stored key = %q", r.Key())
+	}
+	if !s.Delete(`C:\Games\App.exe`) {
+		t.Fatal("Delete did not normalize its key")
+	}
+	if _, ok := s.Lookup(`c:\games\app.exe`); ok {
+		t.Fatal("rule survived delete")
+	}
+}
+
 func TestParseBasic(t *testing.T) {
 	key, adapter, err := Parse("curl.exe = Ethernet ")
 	if err != nil {

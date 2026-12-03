@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 // Package adapters enumerates network adapters and decides which one "Automatic"
 // means. The selection logic is pure and unit-tested; the Windows glue lives in
@@ -22,7 +22,7 @@ type Adapter struct {
 	Index        int    `json:"index"`
 	Type         int    `json:"type"`
 	IsTunnel     bool   `json:"isTunnel"`
-	OperUp       bool   `json:"operUp"`     // WHY camelCase: this struct crosses the UI bridge raw
+	OperUp       bool   `json:"operUp"` // WHY camelCase: this struct crosses the UI bridge raw
 	HasV4Gateway bool   `json:"hasV4Gateway"`
 	HasGlobalV6  bool   `json:"hasGlobalV6"`
 	V4Metric     uint32 `json:"v4metric"`
@@ -215,6 +215,17 @@ func (t *Table) IndexByName(name string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// Find returns the adapter matching nameOrGuid regardless of OperStatus.
+// Service handlers use it to persist the stable GUID while an adapter is up.
+func (t *Table) Find(nameOrGuid string) (Adapter, bool) {
+	for _, a := range t.All() {
+		if (a.Guid != "" && strings.EqualFold(a.Guid, nameOrGuid)) || strings.EqualFold(a.Name, nameOrGuid) {
+			return a, true
+		}
+	}
+	return Adapter{}, false
 }
 
 // Resolve resolves an adapter by name or GUID, returning index and whether it is up.

@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 package winsys
 
@@ -15,16 +15,16 @@ import (
 // re-worded by a Windows update.
 
 const (
-	gaaIncludeGateways  = 0x80 // GAA_FLAG_INCLUDE_GATEWAYS
-	gaaSkipAnycast      = 0x2
-	gaaSkipMulticast    = 0x4
-	gaaSkipDnsServers   = 0x8
-	ifTypeTunnel        = 131
+	gaaIncludeGateways   = 0x80 // GAA_FLAG_INCLUDE_GATEWAYS
+	gaaSkipAnycast       = 0x2
+	gaaSkipMulticast     = 0x4
+	gaaSkipDnsServers    = 0x8
+	ifTypeTunnel         = 131
 	ifTypeEthernetCSMACD = 6
-	ifTypeIEEE80211     = 71
-	ifTypeLoopback      = 24
-	ifTypePropVirtual   = 53
-	ifTypeOtherVirtual  = 131 // (tunnel)  -  see type tunnel constant above
+	ifTypeIEEE80211      = 71
+	ifTypeLoopback       = 24
+	ifTypePropVirtual    = 53
+	ifTypeOtherVirtual   = 131 // (tunnel)  -  see type tunnel constant above
 )
 
 // Adapter is one network interface as Detour models it.
@@ -114,16 +114,16 @@ func Enumerate() ([]Adapter, error) {
 			guid = windows.BytePtrToString(p.AdapterName)
 		}
 		a := Adapter{
-			Index:             p.IfIndex,
-			Luid:              p.Luid,
-			Guid:              guid,
-			Name:              windows.UTF16PtrToString(p.FriendlyName),
-			Description:       windows.UTF16PtrToString(p.Description),
-			Type:              p.IfType,
-			OperUp:            p.OperStatus == windows.IfOperStatusUp,
-			HasV4Gateway:      p.FirstGatewayAddress != nil,
-			V4Metric:          p.Ipv4Metric,
-			TunnelType:        p.TunnelType,
+			Index:        p.IfIndex,
+			Luid:         p.Luid,
+			Guid:         guid,
+			Name:         windows.UTF16PtrToString(p.FriendlyName),
+			Description:  windows.UTF16PtrToString(p.Description),
+			Type:         p.IfType,
+			OperUp:       p.OperStatus == windows.IfOperStatusUp,
+			HasV4Gateway: p.FirstGatewayAddress != nil,
+			V4Metric:     p.Ipv4Metric,
+			TunnelType:   p.TunnelType,
 		}
 		// Media connect state is not in GAA; approximate by OperStatus for M1.
 		a.MediaConnect = a.OperUp

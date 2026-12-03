@@ -24,9 +24,9 @@ func TestSelectDefault_SkipsUnfitCandidates(t *testing.T) {
 	// Down, no gateway, and the TUN itself must never be "Automatic".
 	list := []Adapter{
 		mk("Ethernet", 1, 35, false, true, false),  // media down
-		mk("Wi-Fi", 2, 20, true, false, false),      // no gateway
-		mk("Detour", 3, 1, true, true, false),       // our own TUN
-		mk("Tailscale", 4, 2, true, true, true),     // VPN adapter (type 131)
+		mk("Wi-Fi", 2, 20, true, false, false),     // no gateway
+		mk("Detour", 3, 1, true, true, false),      // our own TUN
+		mk("Tailscale", 4, 2, true, true, true),    // VPN adapter (type 131)
 		mk("Ethernet 2", 5, 90, true, true, false), // only real candidate
 	}
 	got := SelectDefault(list)

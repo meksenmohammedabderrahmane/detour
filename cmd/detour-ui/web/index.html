@@ -207,6 +207,15 @@ const fmtRate = (bps) => {
   if (bps < 1048576) return (bps/1024).toFixed(0) + " KB/s";
   return (bps/1048576).toFixed(1) + " MB/s";
 };
+// Every dynamic string that reaches innerHTML goes through this. Adapter
+// names, app names, GUIDs and service errors are untrusted: a quote would
+// otherwise break out of an attribute and inject markup.
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, c => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+}[c]));
+const optionsHTML = (opts) => opts
+  .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+const choicesSig = (opts) => opts.map(o => o[0]).join("\u0001");
 
 const state = {
   on:false, serviceUp:false, adapters:[], rules:{}, settings:{}, engineOnStored:false,
@@ -270,7 +279,7 @@ function renderHeader(){
   const pill = $("masterPill");
   pill.className = "pill " + (state.on ? "on" : "off");
   pill.textContent = state.on ? "On" : "Off";
-  const main = state.settings.mainConnectionMode || state.settings.mainConnection || "auto";
+  const main = state.settings.main_connection_name || state.settings.main_connection || "auto";
   let line;
   if (!state.on) line = "Routing is off : every app uses Windows' default connection.";
   else if (!main || main === "auto") line = "Everything uses " + (state.automaticName || "Windows' default connection") + ".";
@@ -308,24 +317,30 @@ document.addEventListener("focusout", (ev) => {
 function renderMainCard(){
   const sel = $("mainConn");
   const cands = mainCandidates();
+  let cur = state.settings.main_connection || "auto";
+  // Older configs stored a GUID in main_connection; resolve it to the
+  // friendly name when the adapter is present so the select still matches.
+  if (cur !== "auto" && !cands.some(a => a.name === cur) && state.settings.main_connection_name)
+    cur = state.settings.main_connection_name;
   const opts = [["auto", "Windows' default (automatic)"]].concat(cands.map(a => [a.name, a.name]));
-  const ser = opts.map(([v,l]) => `<option value="${v}">${l}</option>`).join("");
-  
+  if (cur !== "auto" && !cands.some(a => a.name === cur))
+    opts.push([cur, cur + " (Offline)"]);
+  const sig = choicesSig(opts);
+
   const userBusy = (document.activeElement === sel || focusedSelect === sel);
-  if (!userBusy && sel.dataset.sig !== opts.map(o => o[0]).join(",")){
-    sel.innerHTML = ser;
-    sel.dataset.sig = opts.map(o => o[0]).join(",");
+  if (!userBusy && sel.dataset.sig !== sig){
+    sel.innerHTML = optionsHTML(opts);
+    sel.dataset.sig = sig;
   }
   if (!userBusy){
-    const cur = state.settings.mainConnection || "auto";
-    const target = cands.some(a => a.name === cur) ? cur : "auto";
+    const target = opts.some(o => o[0] === cur) ? cur : "auto";
     if (sel.value !== target) sel.value = target;
     sel.disabled = !state.serviceUp;
   }
   const pol = $("mainPolicy");
   const polBusy = (document.activeElement === pol || focusedSelect === pol);
   if (!polBusy){
-    const pv = state.settings.mainDownPolicy || "fallback";
+    const pv = state.settings.main_down_policy || "fallback";
     if (pol.value !== pv) pol.value = pv;
     pol.disabled = !state.serviceUp;
   }
@@ -342,10 +357,10 @@ function renderConnections(){
       return `<div class="item row">
         <span>${adapterTypeIcon(a)}</span>
         <span class="dot ${up ? "up" : "down"}" title="${up ? "Connected to the internet" : "No internet on this connection"}"></span>
-        <span>${nm(a)}</span>
+        <span>${esc(nm(a))}</span>
         <span class="badge">${up ? "Internet" : "Offline"}</span>
         <span class="spacer"></span>
-        <span class="speed" id="k_${a.name}">${(state.speed && state.speed[a.name]) ? fmtRate(state.speed[a.name]) : ""}</span>
+        <span class="speed" data-speed="${esc(a.name)}">${(state.speed && state.speed[a.name]) ? fmtRate(state.speed[a.name]) : ""}</span>
       </div>`;
     });
   $("connList").innerHTML = rows.join("") || '<span class="muted">No connections found.</span>';
@@ -353,8 +368,22 @@ function renderConnections(){
 
 function ruleLabel(adapter){
   if (!adapter) return "Main connection";
-  if (adapter === "(block)") return "Blocked";
+  if (String(adapter).toLowerCase() === "block" || adapter === "(block)") return "Blocked";
   return adapter;
+}
+
+// One option list for rule selects: main connection, every live adapter,
+// the explicit Block target, and the currently pinned adapter when offline.
+// WHY keep the offline option: silently falling back to "Main connection"
+// would rewrite the rule the next time the user touches the select.
+function adapterChoices(cur){
+  const cands = mainCandidates();
+  const opts = [["", "Main connection"]];
+  cands.forEach(a => opts.push([a.name, a.name]));
+  opts.push(["Block", "Block all traffic"]);
+  if (cur && cur !== "Block" && !cands.some(a => a.name === cur))
+    opts.push([cur, cur + " (Offline)"]);
+  return opts;
 }
 
 // In-place row updates in exception list: preserves DOM nodes of open/focused selects.
@@ -364,8 +393,6 @@ function renderExceptions(){
   const groups = state.groups || {};
   const names = new Set(Object.keys(state.rules));
   Object.entries(groups).forEach(([app, _g]) => names.add(app));
-  const cands = mainCandidates();
-  const candsSig = cands.map(a => a.name).join(",");
 
   const filtered = [...names].filter(n => !q || n.toLowerCase().includes(q)).sort((a,b) => {
     // Keep 'unknown' at the bottom of the list
@@ -415,36 +442,36 @@ function renderExceptions(){
           <span class="appicon unknown" title="System background traffic">⚙</span>
           <div>
             <div>Unidentified background traffic</div>
-            <div class="note">System & DNS - follows main connection</div>
+            <div class="note">System &amp; DNS - follows main connection</div>
           </div>
           <span class="spacer"></span>
           <span class="badge">Main connection</span>
-          <span class="speed">${rateStr}</span>
+          <span class="speed">${esc(rateStr)}</span>
         `;
       } else {
         const cur = (r && r.adapter) || "";
         const dl = r && r.down_policy === "block";
+        const opts = adapterChoices(cur);
         rowEl.innerHTML = `
-          <span class="appicon" data-app="${app}">${app[0].toUpperCase()}</span>
-          <span>${app}</span>
+          <span class="appicon" data-app="${esc(app)}">${esc(app[0].toUpperCase())}</span>
+          <span>${esc(app)}</span>
           <span class="spacer"></span>
-          <select class="sel" data-uses="${app}" style="max-width:170px">
-            <option value="">Main connection</option>
-            ${cands.map(a => `<option value="${a.name}">${a.name}</option>`).join("")}
+          <select class="sel" data-uses="${esc(app)}" data-sig="${esc(choicesSig(opts))}" style="max-width:170px">
+            ${optionsHTML(opts)}
           </select>
-          <select class="sel" data-dp="${app}" style="max-width:150px">
+          <select class="sel" data-dp="${esc(app)}" style="max-width:150px">
             <option value="automatic">If it's down: use main</option>
             <option value="block">If it's down: block</option>
           </select>
-          <span class="speed">${rateStr}</span>
-          <button class="icon" data-del="${app}" title="Remove exception">✕</button>
+          <span class="speed">${esc(rateStr)}</span>
+          <button class="icon" data-del="${esc(app)}" title="Remove exception">✕</button>
         `;
-        const usesSel = rowEl.querySelector(`[data-uses="${app}"]`);
-        const dpSel = rowEl.querySelector(`[data-dp="${app}"]`);
+        const usesSel = rowEl.querySelector("select[data-uses]");
+        const dpSel = rowEl.querySelector("select[data-dp]");
         if (usesSel) usesSel.value = cur;
         if (dpSel){
           dpSel.value = dl ? "block" : "automatic";
-          dpSel.disabled = !cur;
+          dpSel.disabled = !cur || cur === "Block";
         }
       }
       listEl.appendChild(rowEl);
@@ -452,7 +479,7 @@ function renderExceptions(){
         goAppIcon(app).then(res => {
           if (res && res.ok && res.dataUrl){
             const iconEl = rowEl.querySelector(".appicon");
-            if (iconEl) iconEl.innerHTML = `<img src="${res.dataUrl}">`;
+            if (iconEl) iconEl.innerHTML = `<img src="${esc(res.dataUrl)}" alt="">`;
           }
         });
       }
@@ -462,21 +489,23 @@ function renderExceptions(){
       if (speedEl && speedEl.textContent !== rateStr) speedEl.textContent = rateStr;
 
       if (app !== "unknown"){
-        const usesSel = rowEl.querySelector(`[data-uses="${app}"]`);
-        const dpSel = rowEl.querySelector(`[data-dp="${app}"]`);
+        const usesSel = rowEl.querySelector("select[data-uses]");
+        const dpSel = rowEl.querySelector("select[data-dp]");
         const cur = (r && r.adapter) || "";
         const dl = r && r.down_policy === "block";
 
         if (usesSel && document.activeElement !== usesSel && focusedSelect !== usesSel){
-          if (usesSel.dataset.sig !== candsSig){
-            usesSel.innerHTML = `<option value="">Main connection</option>` + cands.map(a => `<option value="${a.name}">${a.name}</option>`).join("");
-            usesSel.dataset.sig = candsSig;
+          const opts = adapterChoices(cur);
+          const sig = choicesSig(opts);
+          if (usesSel.dataset.sig !== sig){
+            usesSel.innerHTML = optionsHTML(opts);
+            usesSel.dataset.sig = sig;
           }
           if (usesSel.value !== cur) usesSel.value = cur;
         }
 
         if (dpSel && document.activeElement !== dpSel && focusedSelect !== dpSel){
-          dpSel.disabled = !cur;
+          dpSel.disabled = !cur || cur === "Block";
           const targetDp = dl ? "block" : "automatic";
           if (dpSel.value !== targetDp) dpSel.value = targetDp;
         }
@@ -488,7 +517,7 @@ function renderExceptions(){
 function renderAdvanced(){
   const cands = state.adapters.filter(a => !a.isTunnel);
   $("advInfo").innerHTML = cands.map(a =>
-    `<div>${a.name}: GUID ${a.guid || "(none)"} : metric ${a.v4metric != null ? a.v4metric : "-"}${a.ip ? " : IP " + a.ip : ""}</div>`
+    `<div>${esc(a.name)}: GUID ${esc(a.guid || "(none)")} : metric ${a.v4metric != null ? esc(a.v4metric) : "-"}</div>`
   ).join("");
 }
 
@@ -513,7 +542,7 @@ async function refreshAll(){
     if (status && status.automatic) state.automaticName = status.automatic.name;
     state.groups = snapshotGroups(status && status.stats);
     state.settings = (settings && settings.settings) || {};
-    state.engineOnStored = !!(settings && settings.engineOn);
+    state.engineOnStored = !!(settings && settings.engine_on);
     state.adapters = (adapters || []);
     state.rules = rules || {};
     renderAll();
@@ -538,7 +567,7 @@ function snapshotGroups(stats){
 function maybeFirstRun(){
   if (mainCandidates().length >= 2 && !state.engineOnStored && Object.keys(state.rules).length === 0){
     const sel = $("frConn");
-    sel.innerHTML = mainCandidates().map(a => `<option value="${a.name}">${a.name}</option>`).join("");
+    sel.innerHTML = mainCandidates().map(a => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join("");
     $("firstRun").classList.add("show");
   }
 }
@@ -603,9 +632,9 @@ function renderRunning(q){
     .filter(a => !q || a.name.toLowerCase().includes(q))
     .slice(0, 60)
     .map(a => `<div class="item row">
-      <span class="appicon">${a.name[0].toUpperCase()}</span>
-      <span>${a.name}</span><span class="spacer"></span>
-      <button class="icon" data-add="${a.name}">＋</button>
+      <span class="appicon">${esc((a.name[0] || "?").toUpperCase())}</span>
+      <span>${esc(a.name)}</span><span class="spacer"></span>
+      <button class="icon" data-add="${esc(a.name)}">＋</button>
     </div>`).join("");
   document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => addException(b.getAttribute("data-add")));
 }
@@ -631,7 +660,9 @@ document.addEventListener("change", (ev) => {
         .catch(e => toast(toPlainError(e)));
       return;
     }
-    const dpVal = (document.querySelector(`[data-dp="${uses}"]`)||{}).value || "automatic";
+    const row = t.closest(".item");
+    const dpSel = row && row.querySelector("select[data-dp]");
+    const dpVal = (dpSel && dpSel.value) || "automatic";
     rpc("rules.set", {app: uses, adapter: t.value, down_policy: dpVal})
       .then(() => toast(uses + " will keep its next connections on " + ruleLabel(t.value) + "."))
       .catch(e => toast(toPlainError(e)));

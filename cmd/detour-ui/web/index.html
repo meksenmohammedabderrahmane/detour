@@ -404,6 +404,7 @@ function ruleLabel(adapter){
 // WHY keep the offline option: silently falling back to "Main connection"
 // would rewrite the rule the next time the user touches the select.
 function adapterChoices(cur){
+  if (cur === "(block)") cur = "Block"; // legacy sentinel
   const cands = mainCandidates();
   const opts = [["", "Main connection"]];
   cands.forEach(a => opts.push([a.name, a.name]));
@@ -476,7 +477,8 @@ function renderExceptions(){
           <span class="speed">${esc(rateStr)}</span>
         `;
       } else {
-        const cur = (r && r.adapter) || "";
+        let cur = (r && r.adapter) || "";
+        if (cur === "(block)") cur = "Block"; // legacy sentinel
         const dl = r && r.down_policy === "block";
         const opts = adapterChoices(cur);
         rowEl.innerHTML = `
@@ -518,7 +520,8 @@ function renderExceptions(){
       if (app !== "unknown"){
         const usesSel = rowEl.querySelector("select[data-uses]");
         const dpSel = rowEl.querySelector("select[data-dp]");
-        const cur = (r && r.adapter) || "";
+        let cur = (r && r.adapter) || "";
+        if (cur === "(block)") cur = "Block"; // legacy sentinel
         const dl = r && r.down_policy === "block";
 
         if (usesSel && document.activeElement !== usesSel && focusedSelect !== usesSel){

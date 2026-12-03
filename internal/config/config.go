@@ -210,6 +210,10 @@ func (s *Store) migrate(c *Config) *Config {
 		if r.DownPolicy == "" || !ValidDownPolicy(r.DownPolicy) {
 			r.DownPolicy = DownPolicyAutomatic
 		}
+		if strings.EqualFold(strings.TrimSpace(r.Adapter), "(block)") {
+			r.Adapter = "Block"
+			r.AdapterGuid = ""
+		}
 		normalized[rules.NormalizeKey(k)] = r
 	}
 	c.Rules = normalized

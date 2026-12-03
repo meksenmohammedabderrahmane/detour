@@ -145,6 +145,7 @@ Open Detour from the Start menu or system tray:
 1. **Choose Main Connection**: Select your primary internet adapter (e.g. Ethernet). All non-assigned application traffic routes here.
 2. **Add an Exception**: Click **Add App**, browse to or enter an executable (e.g. `chrome.exe`), and assign it to another adapter (e.g. `Wi-Fi`).
 3. **Pick Down Policy**: Configure whether the app falls back to your main connection or completely blocks traffic if its assigned interface goes offline.
+4. **Inspect Live Flows**: Open **Live Flows** to see active connections, their owning PID, rule, adapter binding, and counters. Private and loopback traffic stays on its native route by default.
 
 ### 3. CLI Management
 
@@ -154,8 +155,11 @@ Detour includes a full CLI client:
 # Check engine and adapter status
 detour status
 
-# Set main connection
-detour settings set --main-connection="Ethernet" --main-down-policy=fallback
+# Set main connection and keep LAN traffic native
+detour settings set --main-connection="Ethernet" --main-down-policy=fallback --bypass-lan=true
+
+# Add extra direct prefixes (or clear them with --bypass-cidrs=none)
+detour settings set --bypass-cidrs="192.0.2.0/24,198.51.100.0/24"
 
 # Add or modify per-app exceptions
 detour rules set curl.exe "Wi-Fi" --down=block

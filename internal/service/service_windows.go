@@ -353,7 +353,7 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 		// Resolve the adapter now and persist its stable GUID. WHY: friendly
 		// names change on rename/localization; the GUID keeps the rule pinned
 		// to the same physical NIC across reboots and language switches.
-		if strings.EqualFold(p.Adapter, "Block") {
+		if strings.EqualFold(p.Adapter, "Block") || strings.EqualFold(p.Adapter, "(block)") {
 			p.Adapter = "Block"
 			p.AdapterGuid = ""
 		} else {

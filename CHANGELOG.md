@@ -5,6 +5,28 @@ All notable changes to Detour will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Live Flows drawer with active TCP/UDP rows, PID attribution state, rule, adapter, and per-flow byte counters.
+- Native Win32 `.exe` picker and real executable icon extraction, cached as PNG data URLs with a monogram fallback.
+- `bypass_lan` and `bypass_cidrs` settings so private, loopback, link-local, multicast, and user CIDRs keep the native Windows route.
+- IPv6 socket table attribution for TCP and UDP flows.
+- `--tray` startup mode, close-to-tray, single-instance focus, and tray Live Flows shortcut.
+- Upgrade-aware `detour service install` that updates an existing service path and recovery actions.
+
+### Fixed
+- Rule keys are normalized before persistence and engine updates, and adapter GUIDs are saved with each rule and main connection.
+- `ntToDosPath` no longer maps `\\Device\\HarddiskVolume10` onto the `HarddiskVolume1` drive.
+- UDP attribution cache is keyed by the full local tuple with a short TTL and PID validation; engine UDP decisions now expire when idle.
+- Named-pipe accept uses overlapped I/O and unblocks immediately on service stop; installing-user SIDs are validated before entering the SDDL.
+- `ipv6=off` no longer installs `::/1` or `8000::/1` capture routes, and leftover route cleanup handles both families.
+- UI reads the snake_case state fields, escapes dynamic HTML, offers an explicit Block target, and keeps offline pinned adapters visible.
+
+### Changed
+- Flow byte counters are lock-free, and `status.json` is written every 2 seconds while live IPC status stays at 300 ms.
+- CI uses Go 1.27.2 to match `go.mod`.
+
 ## [0.1.0] - 2026-10-18
 
 ### Added

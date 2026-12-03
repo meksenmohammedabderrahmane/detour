@@ -5,6 +5,7 @@ package engine
 import (
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestIsBypassedDefaults(t *testing.T) {
@@ -42,6 +43,39 @@ func TestIsBypassedDefaults(t *testing.T) {
 	}
 	if e.isBypassed(netip.Addr{}) {
 		t.Error("invalid address must not bypass")
+	}
+}
+
+func TestSweepUDPDecisions(t *testing.T) {
+	e := New(nil, DefaultMTU, "clamp")
+	now := time.Now()
+	oldKey := udpKey{PID: 1, Port: 1000}
+	newKey := udpKey{PID: 2, Port: 2000}
+	e.udpDecisions = map[udpKey]udpDecision{
+		oldKey: {lastUsed: now.Add(-udpDecisionIdleTTL - time.Second)},
+		newKey: {lastUsed: now},
+	}
+	e.udpSweptAt = now.Add(-2 * time.Minute)
+	e.sweepUDPDecisionsLocked(now)
+
+	if _, ok := e.udpDecisions[oldKey]; ok {
+		t.Fatal("idle decision was not evicted")
+	}
+	if _, ok := e.udpDecisions[newKey]; !ok {
+		t.Fatal("fresh decision was evicted")
+	}
+}
+
+func TestSweepUDPDecisionsHardCap(t *testing.T) {
+	e := New(nil, DefaultMTU, "clamp")
+	now := time.Now()
+	for i := 0; i < udpDecisionMaxItems+100; i++ {
+		e.udpDecisions[udpKey{PID: uint32(i + 1), Port: uint16(i % 60000)}] = udpDecision{lastUsed: now}
+	}
+	e.udpSweptAt = now
+	e.sweepUDPDecisionsLocked(now)
+	if got := len(e.udpDecisions); got > udpDecisionMaxItems*3/4 {
+		t.Fatalf("map still has %d entries after hard-cap sweep", got)
 	}
 }
 

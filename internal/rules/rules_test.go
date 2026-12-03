@@ -52,6 +52,16 @@ func TestParseBasic(t *testing.T) {
 	}
 }
 
+func TestParseNormalizesLegacyBlock(t *testing.T) {
+	key, adapter, err := Parse("game.exe=(block)")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if key != "game.exe" || adapter != "Block" {
+		t.Fatalf("got key=%q adapter=%q", key, adapter)
+	}
+}
+
 func TestParseRejectsBadRules(t *testing.T) {
 	for _, bad := range []string{"curl.exe", "=Wi-Fi", "curl.exe=", "   =   "} {
 		if _, _, err := Parse(bad); err == nil {

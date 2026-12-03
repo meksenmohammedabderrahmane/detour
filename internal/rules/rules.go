@@ -39,6 +39,10 @@ func Parse(s string) (key, adapter string, err error) {
 	if key == "" || adapter == "" {
 		return "", "", errors.New("rule key and adapter must both be non-empty")
 	}
+	// Unify the legacy UI sentinel with the real Block target.
+	if strings.EqualFold(adapter, "(block)") {
+		adapter = "Block"
+	}
 	return key, adapter, nil
 }
 

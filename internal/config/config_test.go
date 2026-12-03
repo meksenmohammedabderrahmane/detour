@@ -71,7 +71,8 @@ func TestConfigMigrationV2NormalizesRulesAndBypass(t *testing.T) {
 	  "version": 2,
 	  "settings": {"main_connection": "Ethernet", "main_down_policy": "fallback", "ipv6": "clamp"},
 	  "rules": {
-	    "C:/Games/App.exe": {"adapter": "Wi-Fi", "down_policy": "bogus"}
+	    "C:/Games/App.exe": {"adapter": "Wi-Fi", "down_policy": "bogus"},
+	    "legacy.exe": {"adapter": "(block)", "down_policy": "automatic"}
 	  }
 	}`
 	if err := os.WriteFile(cfgPath, []byte(raw), 0644); err != nil {
@@ -95,6 +96,9 @@ func TestConfigMigrationV2NormalizesRulesAndBypass(t *testing.T) {
 	}
 	if r.DownPolicy != DownPolicyAutomatic {
 		t.Errorf("invalid down policy = %q, want automatic", r.DownPolicy)
+	}
+	if legacy := cfg.Rules["legacy.exe"]; legacy.Adapter != "Block" {
+		t.Errorf("legacy (block) adapter = %q, want Block", legacy.Adapter)
 	}
 }
 

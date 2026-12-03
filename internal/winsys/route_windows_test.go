@@ -82,6 +82,21 @@ func TestIsCaptureRoute(t *testing.T) {
 	}
 }
 
+func TestIPv6Enabled(t *testing.T) {
+	cases := map[string]bool{
+		"off":   false,
+		" OFF ": false,
+		"clamp": true,
+		"relay": true,
+		"":      true,
+	}
+	for mode, want := range cases {
+		if got := ipv6Enabled(mode); got != want {
+			t.Errorf("ipv6Enabled(%q) = %v, want %v", mode, got, want)
+		}
+	}
+}
+
 func TestV4Mask(t *testing.T) {
 	cases := map[int]string{
 		0:  "0.0.0.0",

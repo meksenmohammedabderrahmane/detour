@@ -87,7 +87,9 @@ func setStartWithWindows(enable bool) error {
 	}
 	defer k.Close()
 	if enable {
-		return k.SetStringValue("Detour", `"`+exe+`"`)
+		// --tray matches the installer's sign-in entry: start hidden and let
+		// the tray icon carry the UI.
+		return k.SetStringValue("Detour", `"`+exe+`" --tray`)
 	}
 	// WHY ignore missing: already absent is success for us.
 	_ = k.DeleteValue("Detour")

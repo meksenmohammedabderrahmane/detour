@@ -70,6 +70,8 @@ Windows routing selects the most specific route (longest prefix match) to forwar
 
 Because `/1` is more specific than `/0`, all outbound IPv4 internet traffic from user applications routes into the Wintun virtual adapter. Crucially, the physical default gateway (`0.0.0.0/0`) remains in the routing table. If Detour crashes or stops unexpectedly, Windows immediately falls back to the physical gateway without leaving the user stranded without internet.
 
+IPv6 follows the same split-default design with `::/1` and `8000::/1` when the IPv6 mode is `clamp` or `relay`. With `ipv6=off`, no IPv6 capture addresses or routes are installed and the operating system keeps its native IPv6 path. Private, loopback, link-local, multicast, and configured `bypass_cidrs` destinations are passed through without an egress pin so local networks keep working.
+
 ---
 
 ## 2. Packet Processing: Userspace Stack (gVisor + tun2socks)
@@ -81,7 +83,7 @@ Packets arriving on Wintun enter a userspace TCP/IP network stack powered by Goo
 ## 3. Game-Safe Attribution: Handle-less Identification
 
 To determine which executable owns a connection without triggering anti-cheat mechanisms:
-1. Detour queries the kernel socket ownership tables via `GetExtendedTcpTable` and `GetExtendedUdpTable` using the `TCP_TABLE_OWNER_MODULE_ALL` and `UDP_TABLE_OWNER_MODULE` flags.
+1. Detour queries the kernel socket ownership tables via `GetExtendedTcpTable` and `GetExtendedUdpTable` using the `TCP_TABLE_OWNER_PID_ALL` and `UDP_TABLE_OWNER_PID` flags for both IPv4 and IPv6.
 2. The resulting process ID (PID) is translated into an image path via `NtQuerySystemInformation` with `SystemProcessIdInformation`.
 3. If handle acquisition is ever needed as a fallback, Detour opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` only, inspects image identity, and immediately closes the handle.
 4. Detour never acquires handles with `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, or `PROCESS_SUSPEND_RESUME`. Detour never injects DLLs, writes to external memory, or modifies game binaries.
@@ -103,6 +105,7 @@ Unlike TCP connections (which negotiate a SYN handshake before payload exchange)
 - Detour queues the initial datagram for up to 250 ms while the socket table is queried for PID attribution.
 - As soon as the PID is attributed, the flow is pinned to its designated adapter and all queued datagrams are released.
 - If attribution exceeds 250 ms, the flow proceeds via the configured Main Connection. Once assigned, a flow's adapter is immutable for its lifetime.
+- UDP decisions are cached by the full local address and port. Entries carry a short TTL and are revalidated against the socket table, so a recycled port cannot inherit another application's adapter. Idle engine decisions are evicted on a bounded schedule.
 
 ---
 

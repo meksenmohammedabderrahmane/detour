@@ -444,7 +444,11 @@ function renderExceptions(){
   const q = $("search").value.trim().toLowerCase();
   const groups = state.groups || {};
   const names = new Set(Object.keys(state.rules));
-  Object.entries(groups).forEach(([app, _g]) => names.add(app));
+  // Only active flows add rows to the exception list. Closed flows keep
+  // their historical byte groups, but those must not leave ghost rows.
+  Object.entries(groups).forEach(([app, g]) => {
+    if (g && (g.flows || 0) > 0) names.add(app);
+  });
 
   const filtered = [...names].filter(n => !q || n.toLowerCase().includes(q)).sort((a,b) => {
     // Keep 'unknown' at the bottom of the list
@@ -625,7 +629,7 @@ async function refreshAll(){
 function snapshotGroups(stats){
   const out = {};
   if (stats && stats.groups) stats.groups.forEach(g => {
-    out[g.app] = {up:g.up, down:g.down};
+    out[g.app] = {up:g.up, down:g.down, flows:g.flows || 0};
   });
   return out;
 }

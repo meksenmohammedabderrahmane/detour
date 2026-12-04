@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Named-pipe accept uses overlapped I/O and unblocks immediately on service stop; installing-user SIDs are validated before entering the SDDL.
 - `ipv6=off` no longer installs `::/1` or `8000::/1` capture routes, and leftover route cleanup handles both families.
 - UI reads the snake_case state fields, escapes dynamic HTML, offers an explicit Block target, and keeps offline pinned adapters visible.
+- Rule-bound flow stats use the normalized rule key, so full-path rules no longer create duplicate exception rows. Closed flows no longer leave ghost rows.
 
 ### Changed
 - Flow byte counters are lock-free, and `status.json` is written every 2 seconds while live IPC status stays at 300 ms.

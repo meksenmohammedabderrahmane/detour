@@ -668,7 +668,7 @@ func (e *Engine) DialContext(ctx context.Context, m *gom.Metadata) (net.Conn, er
 	dec, res := e.decideRoute("tcp", local, remote)
 
 	fl := flowstat.Flow{
-		Proto: "tcp", PID: res.PID, App: dec.app, Adapter: dec.adapterName, Rule: dec.ruleKey,
+		Proto: "tcp", PID: res.PID, App: flowAppKey(dec.app, dec.ruleKey), Adapter: dec.adapterName, Rule: dec.ruleKey,
 		Local: local, Remote: remote, Started: time.Now(),
 		DelayMs: res.Delay.Milliseconds(), Unknown: dec.unknown,
 	}
@@ -765,7 +765,7 @@ func (e *Engine) DialUDP(m *gom.Metadata) (net.PacketConn, error) {
 	e.udpMu.Unlock()
 
 	fl := flowstat.Flow{
-		Proto: "udp", PID: res.PID, App: cached.app, Adapter: cached.adapterName, Rule: cached.ruleKey,
+		Proto: "udp", PID: res.PID, App: flowAppKey(cached.app, cached.ruleKey), Adapter: cached.adapterName, Rule: cached.ruleKey,
 		Local: local, Remote: remote, Started: time.Now(),
 		DelayMs: res.Delay.Milliseconds(), Unknown: cached.unknown,
 	}
@@ -803,6 +803,16 @@ func udpNet(v6 bool) string {
 		return "udp6"
 	}
 	return "udp"
+}
+
+// flowAppKey keeps rule-bound stats keyed by the exact normalized rule key,
+// so a full-path rule and its UI row are the same bucket. Unmatched flows use
+// the executable base name.
+func flowAppKey(base, ruleKey string) string {
+	if ruleKey != "" {
+		return ruleKey
+	}
+	return base
 }
 
 func ruleKeyOrAuto(k string) string {

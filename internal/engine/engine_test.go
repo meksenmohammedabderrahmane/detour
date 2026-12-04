@@ -46,6 +46,15 @@ func TestIsBypassedDefaults(t *testing.T) {
 	}
 }
 
+func TestFlowAppKey(t *testing.T) {
+	if got := flowAppKey("chrome.exe", `c:\program files\chrome\chrome.exe`); got != `c:\program files\chrome\chrome.exe` {
+		t.Fatalf("rule key not used: %q", got)
+	}
+	if got := flowAppKey("chrome.exe", ""); got != "chrome.exe" {
+		t.Fatalf("base name not used: %q", got)
+	}
+}
+
 func TestSetIPv6(t *testing.T) {
 	e := New(nil, DefaultMTU, "clamp")
 	if err := e.SetIPv6("relay"); err != nil {

@@ -102,6 +102,19 @@ func TestConfigMigrationV2NormalizesRulesAndBypass(t *testing.T) {
 	}
 }
 
+func TestValidIPv6(t *testing.T) {
+	for _, mode := range []string{"clamp", "relay", "off"} {
+		if !ValidIPv6(mode) {
+			t.Errorf("ValidIPv6(%q) = false", mode)
+		}
+	}
+	for _, mode := range []string{"", "auto", "OFF", "bogus"} {
+		if ValidIPv6(mode) {
+			t.Errorf("ValidIPv6(%q) = true", mode)
+		}
+	}
+}
+
 func TestValidateBypassCIDRs(t *testing.T) {
 	got, err := ValidateBypassCIDRs([]string{" 10.1.2.3/8 ", "", "192.168.1.0/24"})
 	if err != nil {

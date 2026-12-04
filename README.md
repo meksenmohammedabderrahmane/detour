@@ -161,6 +161,9 @@ detour settings set --main-connection="Ethernet" --main-down-policy=fallback --b
 # Add extra direct prefixes (or clear them with --bypass-cidrs=none)
 detour settings set --bypass-cidrs="192.0.2.0/24,198.51.100.0/24"
 
+# Change IPv6 capture policy (turn the engine off first)
+detour settings set --ipv6=off
+
 # Add or modify per-app exceptions
 detour rules set curl.exe "Wi-Fi" --down=block
 

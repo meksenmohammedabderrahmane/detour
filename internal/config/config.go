@@ -35,6 +35,11 @@ func ValidMainDownPolicy(p string) bool {
 	return p == MainDownPolicyFallback || p == MainDownPolicyBlock
 }
 
+// ValidIPv6 reports whether mode is an accepted IPv6 capture policy.
+func ValidIPv6(mode string) bool {
+	return mode == "clamp" || mode == "relay" || mode == "off"
+}
+
 // ValidateBypassCIDRs rejects malformed prefixes and normalizes whitespace.
 // The returned slice is safe to persist.
 func ValidateBypassCIDRs(cidrs []string) ([]string, error) {
@@ -196,7 +201,7 @@ func (s *Store) migrate(c *Config) *Config {
 	if c.Settings.MainDownPolicy == "" {
 		c.Settings.MainDownPolicy = MainDownPolicyFallback
 	}
-	if c.Settings.IPv6 == "" {
+	if c.Settings.IPv6 == "" || !ValidIPv6(c.Settings.IPv6) {
 		c.Settings.IPv6 = "clamp"
 	}
 	if c.Rules == nil {

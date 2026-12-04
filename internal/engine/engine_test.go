@@ -46,6 +46,25 @@ func TestIsBypassedDefaults(t *testing.T) {
 	}
 }
 
+func TestSetIPv6(t *testing.T) {
+	e := New(nil, DefaultMTU, "clamp")
+	if err := e.SetIPv6("relay"); err != nil {
+		t.Fatalf("SetIPv6(relay): %v", err)
+	}
+	if e.IPv6 != "relay" {
+		t.Fatalf("IPv6 = %q, want relay", e.IPv6)
+	}
+	if err := e.SetIPv6("off"); err != nil {
+		t.Fatalf("SetIPv6(off): %v", err)
+	}
+	if e.IPv6 != "off" {
+		t.Fatalf("IPv6 = %q, want off", e.IPv6)
+	}
+	if err := e.SetIPv6("bogus"); err == nil {
+		t.Fatal("invalid mode must be rejected")
+	}
+}
+
 func TestSweepUDPDecisions(t *testing.T) {
 	e := New(nil, DefaultMTU, "clamp")
 	now := time.Now()

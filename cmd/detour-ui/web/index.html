@@ -174,6 +174,30 @@ details summary{cursor:pointer; color:var(--text2); font-size:12px}
     <div id="connList" class="list"></div>
   </div>
 
+  <details class="card" id="advancedCard">
+    <summary>Advanced routing</summary>
+    <div class="row" style="margin-top:10px">
+      <label class="row" style="gap:6px">
+        <input type="checkbox" id="bypassLan">
+        Keep local and private traffic on the native route
+      </label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input id="bypassCidrs" class="search" style="margin:0" placeholder="Extra bypass CIDRs, comma separated">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div>IPv6</div>
+      <select id="ipv6Mode" class="sel">
+        <option value="clamp">Clamp (safe default)</option>
+        <option value="relay">Relay per rule</option>
+        <option value="off">Off (do not capture IPv6)</option>
+      </select>
+      <div class="spacer"></div>
+      <button id="btnSaveAdvanced" class="primary">Save</button>
+    </div>
+    <p class="note" id="advNote" style="margin:8px 0 0">IPv6 changes require the engine to be off.</p>
+  </details>
+
   <div class="card">
     <div class="row">
       <div>Exceptions - apps that use something else</div>
@@ -549,6 +573,17 @@ function renderAdvanced(){
   $("advInfo").innerHTML = cands.map(a =>
     `<div>${esc(a.name)}: GUID ${esc(a.guid || "(none)")} : metric ${a.v4metric != null ? esc(a.v4metric) : "-"}</div>`
   ).join("");
+
+  const bypass = $("bypassLan");
+  if (document.activeElement !== bypass) bypass.checked = !!state.settings.bypass_lan;
+  const cidrs = $("bypassCidrs");
+  if (document.activeElement !== cidrs)
+    cidrs.value = (state.settings.bypass_cidrs || []).join(", ");
+  const v6 = $("ipv6Mode");
+  if (document.activeElement !== v6) v6.value = state.settings.ipv6 || "clamp";
+  $("advNote").textContent = state.on
+    ? "Turn the engine off before changing IPv6."
+    : "IPv6 changes apply the next time the engine starts.";
 }
 
 function renderAll(){
@@ -630,6 +665,21 @@ $("mainConn").onchange = async (ev) => {
     await rpc("settings.set", {main_connection: ev.target.value});
     toast(state.on ? "Now everything uses " + (ev.target.value === "auto" ? "Windows' default connection" : ev.target.value) + " for new connections." : "Saved.");
   } catch (e) { toast(toPlainError(e)); }
+  refreshAll();
+};
+
+$("btnSaveAdvanced").onclick = async () => {
+  const cidrs = $("bypassCidrs").value.split(",").map(s => s.trim()).filter(Boolean);
+  try {
+    await rpc("settings.set", {
+      bypass_lan: $("bypassLan").checked,
+      bypass_cidrs: cidrs,
+      ipv6: $("ipv6Mode").value
+    });
+    toast("Advanced routing saved.");
+  } catch (e) {
+    toast(toPlainError(e));
+  }
   refreshAll();
 };
 

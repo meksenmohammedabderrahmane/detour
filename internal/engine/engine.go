@@ -125,9 +125,7 @@ type udpDecision struct {
 }
 
 func New(rs *rules.Set, mtu int, ipv6 string) *Engine {
-	switch ipv6 {
-	case "clamp", "relay", "off":
-	default:
+	if !validIPv6(ipv6) {
 		ipv6 = "clamp"
 	}
 	eng := &Engine{
@@ -147,6 +145,30 @@ func New(rs *rules.Set, mtu int, ipv6 string) *Engine {
 
 func (e *Engine) Running() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.on }
 func (e *Engine) IsOn() bool    { return e.Running() }
+
+// SetIPv6 changes the capture policy. It is allowed only while the engine is
+// off (or when the mode is unchanged): routes and forwarders are built at On.
+func (e *Engine) SetIPv6(mode string) error {
+	if !validIPv6(mode) {
+		return fmt.Errorf("invalid ipv6 mode %q (want clamp, relay or off)", mode)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// No write while on: allowV6 reads this field from the forwarder path
+	// without the engine lock. A same-value set is a no-op, not a race.
+	if e.IPv6 == mode {
+		return nil
+	}
+	if e.on {
+		return fmt.Errorf("turn the engine off before changing the IPv6 mode")
+	}
+	e.IPv6 = mode
+	return nil
+}
+
+func validIPv6(mode string) bool {
+	return mode == "clamp" || mode == "relay" || mode == "off"
+}
 
 func (e *Engine) SetPolicy(mainConn, mainDownPolicy string) {
 	e.Table.SetPolicy(mainConn, mainDownPolicy)

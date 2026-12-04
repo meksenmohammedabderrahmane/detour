@@ -317,6 +317,7 @@ func cmdSettings(args []string) error {
 		fs := flag.NewFlagSet("settings set", flag.ContinueOnError)
 		mainConn := fs.String("main-connection", "", "main connection (auto or adapter name/guid)")
 		mainPolicy := fs.String("main-down-policy", "", "main down policy (fallback or block)")
+		ipv6 := fs.String("ipv6", "", "IPv6 policy: clamp, relay or off (engine must be off)")
 		bypassLAN := fs.String("bypass-lan", "", "keep LAN/loopback/multicast traffic on the native route (true or false)")
 		bypassCIDRs := fs.String("bypass-cidrs", "", "comma-separated extra CIDRs to bypass, or 'none' to clear")
 		if err := fs.Parse(args); err != nil {
@@ -332,6 +333,13 @@ func cmdSettings(args []string) error {
 				return fmt.Errorf("invalid --main-down-policy %q (want fallback or block)", p)
 			}
 			params["main_down_policy"] = p
+		}
+		if *ipv6 != "" {
+			v := strings.ToLower(strings.TrimSpace(*ipv6))
+			if !config.ValidIPv6(v) {
+				return fmt.Errorf("invalid --ipv6 %q (want clamp, relay or off)", v)
+			}
+			params["ipv6"] = v
 		}
 		if *bypassLAN != "" {
 			b, err := strconv.ParseBool(*bypassLAN)
@@ -352,7 +360,7 @@ func cmdSettings(args []string) error {
 			params["bypass_cidrs"] = cidrs
 		}
 		if len(params) == 0 {
-			return fmt.Errorf("specify at least one setting (--main-connection, --main-down-policy, --bypass-lan or --bypass-cidrs)")
+			return fmt.Errorf("specify at least one setting (--main-connection, --main-down-policy, --ipv6, --bypass-lan or --bypass-cidrs)")
 		}
 
 		var res map[string]string

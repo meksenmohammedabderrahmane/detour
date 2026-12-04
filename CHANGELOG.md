@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live Flows drawer with active TCP/UDP rows, PID attribution state, rule, adapter, and per-flow byte counters.
 - Native Win32 `.exe` picker and real executable icon extraction, cached as PNG data URLs with a monogram fallback.
 - `bypass_lan` and `bypass_cidrs` settings so private, loopback, link-local, multicast, and user CIDRs keep the native Windows route.
+- Advanced routing controls in the UI and `detour settings set --ipv6` for `clamp`, `relay`, and `off` modes.
 - IPv6 socket table attribution for TCP and UDP flows.
 - `--tray` startup mode, close-to-tray, single-instance focus, and tray Live Flows shortcut.
 - Upgrade-aware `detour service install` that updates an existing service path and recovery actions.

@@ -442,6 +442,7 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 		MainConnectionName *string   `json:"main_connection_name,omitempty"`
 		MainConnectionGuid *string   `json:"main_connection_guid,omitempty"`
 		MainDownPolicy     *string   `json:"main_down_policy,omitempty"`
+		IPv6               *string   `json:"ipv6,omitempty"`
 		BypassLAN          *bool     `json:"bypass_lan,omitempty"`
 		BypassCIDRs        *[]string `json:"bypass_cidrs,omitempty"`
 	}
@@ -456,6 +457,18 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 				return nil, fmt.Errorf("invalid main_down_policy %q (want fallback or block)", v)
 			}
 			p.MainDownPolicy = &v
+		}
+		prevIPv6 := ""
+		if p.IPv6 != nil {
+			v := strings.ToLower(strings.TrimSpace(*p.IPv6))
+			if !config.ValidIPv6(v) {
+				return nil, fmt.Errorf("invalid ipv6 %q (want clamp, relay or off)", v)
+			}
+			p.IPv6 = &v
+			prevIPv6 = store.Config().Settings.IPv6
+			if err := eng.SetIPv6(v); err != nil {
+				return nil, err
+			}
 		}
 		var normalizedCIDRs []string
 		if p.BypassCIDRs != nil {
@@ -503,6 +516,9 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 			if p.MainDownPolicy != nil {
 				cfg.Settings.MainDownPolicy = *p.MainDownPolicy
 			}
+			if p.IPv6 != nil {
+				cfg.Settings.IPv6 = *p.IPv6
+			}
 			if p.BypassLAN != nil {
 				cfg.Settings.BypassLAN = *p.BypassLAN
 			}
@@ -512,6 +528,9 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 			return nil
 		})
 		if err != nil {
+			if p.IPv6 != nil {
+				_ = eng.SetIPv6(prevIPv6)
+			}
 			return nil, err
 		}
 		cur := store.Config()

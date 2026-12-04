@@ -466,15 +466,19 @@ func registerHandlers(srv *ipc.Server, store *config.Store, eng *engine.Engine) 
 			}
 			p.IPv6 = &v
 			prevIPv6 = store.Config().Settings.IPv6
-			if err := eng.SetIPv6(v); err != nil {
-				return nil, err
-			}
 		}
 		var normalizedCIDRs []string
 		if p.BypassCIDRs != nil {
 			var err error
 			normalizedCIDRs, err = config.ValidateBypassCIDRs(*p.BypassCIDRs)
 			if err != nil {
+				return nil, err
+			}
+		}
+		// Apply the engine mode only after every input validated, so a bad
+		// CIDR cannot leave the live engine on a different mode than disk.
+		if p.IPv6 != nil {
+			if err := eng.SetIPv6(*p.IPv6); err != nil {
 				return nil, err
 			}
 		}

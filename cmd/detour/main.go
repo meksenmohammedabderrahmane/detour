@@ -470,7 +470,7 @@ func renderSnapshot(s *flowstat.Snapshot) {
 		strings.Repeat("-", 10), strings.Repeat("-", 12), strings.Repeat("-", 6))
 	for _, g := range s.Group {
 		fmt.Printf("%-20s %-20s %10s %12s %6d\n",
-			truncate(g.App, 20), truncate(g.Adapter, 20),
+			truncate(appDisplayName(g.App), 20), truncate(g.Adapter, 20),
 			formatBytes(uint64(g.Up)), formatBytes(uint64(g.Down)), g.Flows)
 	}
 
@@ -480,6 +480,14 @@ func renderSnapshot(s *flowstat.Snapshot) {
 			fmt.Printf("  ADAPTER=%-18s IN=%12s OUT=%12s\n", k.Adapter, formatBytes(k.In), formatBytes(k.Out))
 		}
 	}
+}
+
+// appDisplayName keeps the CLI table readable when a rule key is a full path.
+func appDisplayName(s string) string {
+	if i := strings.LastIndexAny(s, `\/`); i >= 0 && i+1 < len(s) {
+		return s[i+1:]
+	}
+	return s
 }
 
 func formatBytes(b uint64) string {

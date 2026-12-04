@@ -147,7 +147,7 @@ func extractIconDataURL(exePath string) string {
 	// One icon group, large variant, no small handle needed.
 	n, _, _ := procExtractIconEx.Call(uintptr(unsafe.Pointer(p)), 0,
 		uintptr(unsafe.Pointer(&large)), 0, 1)
-	if n == 0 || large == 0 {
+	if int32(n) <= 0 || large == 0 {
 		return ""
 	}
 	defer procDestroyIcon.Call(uintptr(large))

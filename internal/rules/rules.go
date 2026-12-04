@@ -83,6 +83,14 @@ func (s *Set) SetRule(key, adapter, adapterGuid, downPolicy string) {
 	defer s.mu.Unlock()
 
 	norm := NormalizeKey(key)
+	if norm == "" {
+		return
+	}
+	adapter = strings.TrimSpace(adapter)
+	if strings.EqualFold(adapter, "(block)") {
+		adapter = "Block"
+		adapterGuid = ""
+	}
 	if downPolicy == "" {
 		downPolicy = "automatic"
 	}

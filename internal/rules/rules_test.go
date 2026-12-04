@@ -42,6 +42,22 @@ func TestSetRuleNormalizesKey(t *testing.T) {
 	}
 }
 
+func TestSetRuleNormalizesLegacyBlock(t *testing.T) {
+	s := newSetForTest(t, nil)
+	s.SetRule("game.exe", "(block)", "stale-guid", "automatic")
+	r, ok := s.Lookup("game.exe")
+	if !ok {
+		t.Fatal("rule not found")
+	}
+	if r.Adapter() != "Block" || r.AdapterGuid() != "" {
+		t.Fatalf("adapter=%q guid=%q, want Block and empty guid", r.Adapter(), r.AdapterGuid())
+	}
+	s.SetRule("   ", "Wi-Fi", "", "automatic")
+	if len(s.List()) != 1 {
+		t.Fatalf("blank key inserted a rule: %+v", s.List())
+	}
+}
+
 func TestParseBasic(t *testing.T) {
 	key, adapter, err := Parse("curl.exe = Ethernet ")
 	if err != nil {
